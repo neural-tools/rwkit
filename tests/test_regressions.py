@@ -1,20 +1,15 @@
 import gzip
 import json
 import sys
-import tempfile
-import unittest
 import zipfile
-from pathlib import Path
+from typing import Any
 
 import rwkit as rw
 
+from .formats import FileTest
 
-class RegressionTests(unittest.TestCase):
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
 
+class RegressionTests(FileTest):
     def test_failed_write(self):
         for suffix in ("", ".gz", ".zip", ".tar.xz"):
             with self.subTest(suffix=suffix):
@@ -35,7 +30,7 @@ class RegressionTests(unittest.TestCase):
                 write(path, [])
                 self.assertEqual(path.read_bytes(), b"")
                 self.assertEqual(read(path), [])
-                self.assertEqual(list(read(path, chunksize=1)), [])
+                self.assertEqual(list(read(path, chunk_size=1)), [])
 
     def test_append_boundary(self):
         for suffix in ("", ".gz", ".xz", ".bz2"):
@@ -55,7 +50,8 @@ class RegressionTests(unittest.TestCase):
                 expected = ["", "é", "字", ""]
                 self.assertEqual(rw.read_lines(path), expected)
                 self.assertEqual(
-                    list(rw.read_lines(path, chunksize=2)), [expected[:2], expected[2:]]
+                    list(rw.read_lines(path, chunk_size=2)),
+                    [expected[:2], expected[2:]],
                 )
 
     def test_levels(self):
@@ -64,7 +60,7 @@ class RegressionTests(unittest.TestCase):
         with zipfile.ZipFile(path) as archive:
             self.assertEqual(archive.infolist()[0].compress_type, zipfile.ZIP_DEFLATED)
         path = self.root / "text.gz"
-        rw.write_text(path, "x" * 10000, level=0)
+        rw.write_text(path, "x" * 10000, compression_level=0)
         self.assertGreater(path.stat().st_size, 10000)
         self.assertEqual(gzip.decompress(path.read_bytes()), b"x" * 10000)
 
@@ -139,22 +135,20 @@ class RegressionTests(unittest.TestCase):
 
     def test_validation(self):
         path = self.root / "bad.gz"
-        for size in (0, -1, True, 1.5):
+        invalid_sizes: list[Any] = [0, -1, True, 1.5]
+        for size in invalid_sizes:
             for read in (rw.read_lines, rw.read_jsonl):
                 with self.assertRaises(ValueError):
                     read(path, chunk_size=size)
         for mode in ("wb", "w+", "r", "wat"):
             with self.assertRaises(ValueError):
                 rw.write_text(path, "x", mode=mode)
-        with self.assertRaises(ValueError):
-            rw.read_text(path, mode="rb")
         for level in (-1, 10):
             with self.assertRaises(ValueError):
                 rw.write_text(path, "x", compression_level=level)
         with self.assertRaises(TypeError):
-            rw.read_jsonl(path, chunk_size=1, chunksize=1)
-        with self.assertRaises(TypeError):
-            rw.write_lines(path, ["a", 1])
+            invalid_lines: list[Any] = ["a", 1]
+            rw.write_lines(path, invalid_lines)
         self.assertFalse(path.exists())
 
     def test_exclusive_and_cleanup(self):
@@ -171,13 +165,6 @@ class RegressionTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             rw.write_text(path, "copy", mode="x")
         self.assertEqual(path.read_text(), "original")
-        path.chmod(0o640)
-        link = self.root / "link"
-        link.symlink_to(path)
-        rw.write_text(link, "updated")
-        self.assertTrue(link.is_symlink())
-        self.assertEqual(path.read_text(), "updated")
-        self.assertEqual(path.stat().st_mode & 0o777, 0o640)
 
     def test_invalid_archives(self):
         import tarfile

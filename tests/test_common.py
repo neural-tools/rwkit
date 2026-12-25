@@ -1,242 +1,133 @@
-"""
-Test common functions
-"""
-
-import bz2
-import gzip
-import itertools
-import lzma
-import sys
-import tarfile
+import inspect
+import os
 import unittest
-import zipfile
-from io import BytesIO
-from pathlib import Path
-from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
-if sys.version_info >= (3, 14):
-    from compression import zstd
+import rwkit as rw
+
+from .formats import FORMATS, FileTest, decode
 
 
-from rwkit.common import open_file
-
-
-class TestCommon(unittest.TestCase):
-    """TestCommon"""
-
-    def test_open_file(self):
-        """test_open_file"""
-
-        add_file_extension_list = [True, False]
-        mode_list = ("r", "w", "x", "a")
-        compression_list = (
-            None,
-            "bz2",
-            "gzip",
-            "tar",
-            "tar.bz2",
-            "tar.gz",
-            "tgz",
-            "tar.xz",
-            "xz",
-            "zip",
-            *(("zstd",) if sys.version_info >= (3, 14) else ()),
-            "?",
-        )
-        infer_list = [True, False]
-        level_list = [None, 1, 2, 3, 4, 5, 6, 7, 8, 9]
-
-        txts_expected = ["These", "are words", "of a sentence"]
-        content = "\n".join(txts_expected) + "\n"
-        content_binary = content.encode()
-
-        for add_file_extension, mode, compression, infer, level in itertools.product(
-            add_file_extension_list,
-            mode_list,
-            compression_list,
-            infer_list,
-            level_list,
-        ):
-            with (
-                self.subTest(
-                    compression=compression, infer=infer, suffix=add_file_extension
-                ),
-                TemporaryDirectory() as tmpdir,
-            ):
-                # Opening a directory raises IsADirectoryError
-                with (
-                    self.assertRaises(IsADirectoryError),
-                    open_file(
-                        filename=tmpdir,
-                        mode=mode,
-                        compression=compression,
-                        level=level,
-                    ) as _,
-                ):
-                    pass
-
-                filepath = Path(tmpdir) / "file"
-
-                if compression == "?":
-                    if mode == "r":
-                        # In read mode, existence of file is checked before validation
-                        # of compression (see below), hence, skip this case
-                        continue
-
-                    # In all other modes, unknown compression must raise ValueError
-                    with (
-                        self.assertRaises(ValueError),
-                        open_file(
-                            filename=filepath,
-                            mode=mode,
-                            compression="?",
-                            level=level,
-                        ) as _,
-                    ):
-                        pass
-                    continue
-
-                if mode == "r":
-                    # File does not exist yet, read mode must raise FileNotFoundError
-                    with self.assertRaises(FileNotFoundError):
-                        with open_file(
-                            filename=filepath,
-                            mode=mode,
-                            compression=compression,
-                            level=level,
-                        ) as _:
-                            pass
-
-                    # Create file now
-                    if compression is None:
-                        with open(filepath, mode="w") as handle:
-                            handle.write(content)
-                    elif compression == "bz2":
-                        if add_file_extension:
-                            filepath = filepath.with_suffix(".bz2")
-                        kwargs = {"compresslevel": level} if level else {}
-                        with bz2.open(filepath, mode="wb", **kwargs) as handle:
-                            handle.write(content_binary)
-                    elif compression == "gzip":
-                        if add_file_extension:
-                            filepath = filepath.with_suffix(".gz")
-                        kwargs = {"compresslevel": level} if level else {}
-                        with gzip.open(filepath, mode="wb", **kwargs) as handle:
-                            handle.write(content_binary)
-                    elif compression == "xz":
-                        if add_file_extension:
-                            filepath = filepath.with_suffix(".xz")
-                        kwargs = {"preset": level} if level else {}
-                        with lzma.open(
-                            filepath, format=lzma.FORMAT_XZ, mode="wb", **kwargs
-                        ) as handle:
-                            handle.write(content_binary)
-                    elif compression == "zip":
-                        if add_file_extension:
-                            filepath = filepath.with_suffix(".zip")
-                        kwargs = {"compresslevel": level} if level else {}
-                        with zipfile.ZipFile(
-                            filepath, mode="w", **kwargs
-                        ) as container_handle:
-                            with container_handle.open("data", mode="w") as file_handle:
-                                file_handle.write(content_binary)
-                    elif compression.startswith("tar") | (compression == "tgz"):
-                        if add_file_extension:
-                            filepath = filepath.with_suffix("." + compression)
-
-                        tar_mode = "w"
-                        kwargs = {}
-                        if compression in ("tar.bz2", "tar.gz", "tgz", "tar.xz"):
-                            if "." in compression:
-                                tar_mode += ":" + compression.split(".")[1]
-                            else:
-                                tar_mode += ":gz"
-
-                            if level:
-                                if tar_mode.endswith(":xz"):
-                                    kwargs["preset"] = level
-                                else:
-                                    kwargs["compresslevel"] = level
-
-                        with tarfile.open(
-                            filepath, mode=tar_mode, **kwargs
-                        ) as container_handle:
-                            tar_info = tarfile.TarInfo(name="data")
-                            tar_info.size = len(content_binary)
-                            container_handle.addfile(
-                                tar_info, fileobj=BytesIO(content_binary)
-                            )
-                    elif compression == "zstd":
-                        if add_file_extension:
-                            filepath = filepath.with_suffix(".zst")
-                        kwargs = {"level": level} if level else {}
-                        with zstd.open(filepath, mode="wt", **kwargs) as handle:
-                            handle.write(content)
-                    else:
-                        raise NotImplementedError(compression)
-
-                    # Read file contents
-                    if infer & ((compression is None) | add_file_extension):
-                        with open_file(
-                            filename=filepath,
-                            mode=mode,
-                            compression="infer",
-                            level=level,
-                        ) as _:
-                            pass
-                    else:
-                        if compression in ("tar.bz2", "tar.gz", "tgz", "tar.xz"):
-                            if "." in compression:
-                                mode += ":" + compression.split(".")[1]
-                            else:
-                                mode += ":gz"
-
-                            with open_file(
-                                filename=filepath,
-                                mode=mode,
-                                compression="tar",
-                                level=level,
-                            ) as _:
-                                pass
-                        else:
-                            with open_file(
-                                filename=filepath,
-                                mode=mode,
-                                compression=compression,
-                                level=level,
-                            ) as _:
-                                pass
-                elif mode in ("w", "x"):
-                    if compression in ("tar.bz2", "tar.gz", "tgz", "tar.xz"):
-                        if "." in compression:
-                            mode += ":" + compression.split(".")[1]
-                        else:
-                            mode += ":gz"
-
-                        with open_file(
-                            filename=filepath,
-                            mode=mode,
-                            compression="tar",
-                            level=level,
-                        ) as _:
-                            pass
-                    else:
-                        with open_file(
-                            filename=filepath,
-                            mode=mode,
-                            compression=compression,
-                            level=level,
-                        ) as _:
-                            pass
-                elif mode == "a":
-                    if compression in ("tar", "zip"):
+class Formats(FileTest):
+    def test_compression_levels(self):
+        for suffix, fmt in FORMATS.items():
+            for level in (None, *range(10)):
+                with self.subTest(suffix=suffix, level=level):
+                    path = self.root / ("file" + suffix)
+                    if level == 0 and fmt in ("bz2", "tar.bz2"):
                         with self.assertRaises(ValueError):
-                            with open_file(
-                                filename=filepath,
-                                mode=mode,
-                                compression=compression,
-                                level=level,
-                            ) as _:
-                                pass
-                else:
-                    raise NotImplementedError(mode)
+                            rw.write_text(path, "x", compression_level=level)
+                        continue
+                    rw.write_text(path, "x", compression_level=level)
+                    self.assertEqual(decode(path.read_bytes(), fmt), b"x")
+
+    def test_overrides_and_case(self):
+        path = self.root / "data.GZ"
+        rw.write_text(path, "abc")
+        self.assertEqual(decode(path.read_bytes(), "gzip"), b"abc")
+        for fmt in (None, "bz2", "zip"):
+            rw.write_text(path, "abc", compression=fmt)
+            self.assertEqual(decode(path.read_bytes(), fmt), b"abc")
+            self.assertEqual(rw.read_text(path, compression=fmt), "abc")
+
+    def test_invalid_files(self):
+        for suffix in FORMATS:
+            with self.subTest(suffix=suffix):
+                path = self.root / ("missing" + suffix)
+                with self.assertRaises(FileNotFoundError):
+                    rw.read_text(path)
+                path.mkdir()
+                for mode in ("w", "a", "x"):
+                    with self.assertRaises(IsADirectoryError):
+                        rw.write_text(path, "text", mode=mode)
+                with self.assertRaises(IsADirectoryError):
+                    rw.read_text(path)
+
+    def test_public_signatures(self):
+        for name in rw.__all__:
+            with self.subTest(function=name):
+                function = getattr(rw, name)
+                params = inspect.signature(function).parameters
+                self.assertTrue(inspect.getdoc(function))
+                self.assertTrue({"level", "chunksize"}.isdisjoint(params))
+                self.assertEqual("mode" in params, name.startswith("write_"))
+                self.assertEqual(
+                    "compression_level" in params, name.startswith("write_")
+                )
+                self.assertEqual(
+                    "chunk_size" in params, name in ("read_lines", "read_jsonl")
+                )
+                self.assertEqual(params["compression"].default, "infer")
+                self.assertEqual(params["encoding"].default, "utf-8")
+
+    def test_invalid_format(self):
+        path = self.root / "invalid"
+        for fmt in ("?", "tgz", "tar:gz"):
+            with self.assertRaises(ValueError):
+                rw.write_text(path, "abc", compression=fmt)
+        with self.assertRaises(ValueError):
+            rw.write_text(path, "abc", compression="tar", mode="w:gz")
+        self.assertFalse(path.exists())
+
+
+class Permissions(FileTest):
+    @unittest.skipUnless(os.name == "posix", "POSIX mode bits")
+    def test_new_file_matches_open(self):
+        for mask in (0o022, 0o027, 0o077):
+            old = os.umask(mask)
+            try:
+                reference = self.root / str(mask)
+                reference.write_bytes(b"")
+                for mode in ("w", "x", "a"):
+                    with self.subTest(mask=mask, mode=mode):
+                        path = self.root / f"{mask}-{mode}.gz"
+                        rw.write_text(path, "content", mode=mode)
+                        self.assertEqual(path.stat().st_mode, reference.stat().st_mode)
+            finally:
+                os.umask(old)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX modes and symbolic links")
+    def test_symlink_overwrite(self):
+        path = self.root / "target"
+        path.write_bytes(b"old")
+        path.chmod(0o640)
+        link = self.root / "link"
+        link.symlink_to(path)
+        with self.assertRaises(FileExistsError):
+            rw.write_text(link, "x", mode="x")
+        rw.write_text(link, "updated")
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(path.read_bytes(), b"updated")
+        self.assertEqual(path.stat().st_mode & 0o777, 0o640)
+
+    def test_read_only(self):
+        path = self.root / "locked"
+        path.write_bytes(b"original")
+        path.chmod(0o444)
+        self.addCleanup(path.chmod, 0o600)
+        if os.access(path, os.W_OK):
+            self.skipTest("Current user can override read-only permissions")
+        with self.assertRaises(PermissionError):
+            rw.write_text(path, "changed")
+        self.assertEqual(path.read_bytes(), b"original")
+
+    def test_exclusive_race(self):
+        path = self.root / "output"
+
+        def lines():
+            yield "pending"
+            path.write_bytes(b"another writer")
+
+        with self.assertRaises(FileExistsError):
+            rw.write_lines(path, lines(), mode="x")
+        self.assertEqual(path.read_bytes(), b"another writer")
+        self.assertEqual(list(self.root.iterdir()), [path])
+
+    def test_failed_replace(self):
+        path = self.root / "file"
+        path.write_bytes(b"old")
+        with patch("os.replace", side_effect=PermissionError):
+            with self.assertRaises(PermissionError):
+                rw.write_text(path, "new")
+        self.assertEqual(path.read_bytes(), b"old")
+        self.assertEqual(list(self.root.iterdir()), [path])

@@ -109,7 +109,8 @@ temporary file in the destination directory and use atomic replacement.
 This needs directory write access and enough space for the new file.
 Existing symlinks are followed. Replacement preserves ordinary permission
 bits, but creates a new inode, so hard links still reference the old contents.
-New staged files have private permissions on POSIX. Exclusive creation uses
+New files follow the same permission rules as Python's `open()`, including
+the process umask on POSIX. Exclusive creation uses
 a hard link and requires filesystem support for it.
 
 Append writes directly and can leave partial results if interrupted.
@@ -150,9 +151,10 @@ spilling to temporary storage above 8 MiB.
 ## Migrating from 2.x
 
 - Pass optional arguments by keyword. Use `chunk_size` and `compression_level`.
-  The previous `chunksize` and `level` keywords remain available as aliases.
-- Omit the read mode. Binary and update modes are rejected. Legacy modes
-  such as `mode="w:gz", compression="tar"` still work.
+  They replace `chunksize` and `level`, which are no longer accepted.
+- Remove `mode` from read calls. Writes accept `"w"`, `"x"` and, where
+  supported, `"a"`. Use `compression="tar.gz"` in place of `mode="w:gz"`.
+  The `.tgz` extension still selects `tar.gz` automatically.
 - Use Python 3.14+ for Zstandard. Remove the `zstd` extra.
 - Check code that relied on empty files producing a blank line, trailing
   blank lines disappearing, or the platform's default encoding.
@@ -162,7 +164,7 @@ spilling to temporary storage above 8 MiB.
 ## Development
 
 Run the base and YAML suites in separate environments. CI tests both on
-Python 3.12–3.15. Ruff and ty run in isolated tool environments.
+Python 3.12–3.15 on Linux and Windows. Ruff and ty run in isolated tool environments.
 
 ```sh
 uv run --isolated --locked python -m unittest discover
@@ -170,10 +172,15 @@ uv run --isolated --locked --extra yaml python -m unittest discover
 uv sync --locked --all-extras
 uvx ruff@0.17.8 check .
 uvx ruff@0.17.8 format --check .
-uvx ty@1.5.0 check src
-uvx ty@1.5.0 check src --python-version 3.14
+uvx ty@1.5.0 check src tests
+uvx ty@1.5.0 check src tests --python-version 3.14
 uv build
 ```
+
+The test suite checks peak traced memory for streaming reads, writes and
+compressed appends. Run `uv run --locked python -m tests.test_performance`
+for a local benchmark of plain and gzip JSONL throughput and memory use.
+Timings are informational because hardware and system load vary.
 
 ## License
 

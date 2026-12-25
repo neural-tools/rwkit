@@ -17,16 +17,7 @@ from typing import Any
 from ._compression import binary_stream, resolve_format
 
 
-def option(primary: int | None, alias: int | None, name: str) -> int | None:
-    if primary is not None and alias is not None:
-        raise TypeError(f"Specify only one of {name}")
-    return alias if primary is None else primary
-
-
-def collect[T](
-    items: Iterable[T], chunk_size: int | None, chunksize: int | None
-) -> list[T] | Iterator[list[T]]:
-    size = option(chunk_size, chunksize, "chunk_size and chunksize")
+def collect[T](items: Iterable[T], size: int | None) -> list[T] | Iterator[list[T]]:
     if size is None:
         return list(items)
     if type(size) is not int or size < 1:
@@ -58,19 +49,19 @@ def _destination(path: Path, mode: str) -> Generator[io.BufferedIOBase]:
             raise PermissionError(target)
         permissions = stat.S_IMODE(info.st_mode) & 0o777
 
-    fd, name = tempfile.mkstemp(dir=target.parent, prefix=".rwkit-")
-    try:
-        with os.fdopen(fd, "wb") as stream:
+    # A private directory keeps incomplete data inaccessible. Opening the file
+    # normally applies the OS creation policy without changing the process umask.
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".rwkit-") as tmp:
+        staged = Path(tmp) / "data"
+        with staged.open("xb") as stream:
             yield stream
         if permissions is not None:
-            os.chmod(name, permissions)
+            staged.chmod(permissions)
         if mode == "x":
             # Linking fails atomically if another writer created the file.
-            os.link(name, target)
+            os.link(staged, target)
         else:
-            os.replace(name, target)
-    finally:
-        Path(name).unlink(missing_ok=True)
+            os.replace(staged, target)
 
 
 @contextmanager
@@ -115,13 +106,21 @@ def _needs_separator(path: Path, fmt: str | None, encoding: str) -> bool:
     if not path.exists() or not path.stat().st_size:
         return False
     with path.open("rb") as raw:
-        if fmt is None and codecs.lookup(encoding).name in (
+        if codecs.lookup(encoding).name in (
             "utf-8",
             "ascii",
             "iso8859-1",
         ):
-            raw.seek(-1, os.SEEK_END)
-            return raw.read(1) not in (b"\r", b"\n")
+            if fmt is None:
+                raw.seek(-1, os.SEEK_END)
+                return raw.read(1) not in (b"\r", b"\n")
+            # Compressed files need a scan. Avoid decoding all existing records
+            # when the encoding represents CR and LF as distinct single bytes.
+            with binary_stream(raw, fmt, True, None) as binary:
+                tail = b""
+                while data := binary.read(256 * 1024):
+                    tail = data[-1:]
+                return tail not in (b"", b"\r", b"\n")
         with (
             binary_stream(raw, fmt, True, None) as binary,
             _text(binary, encoding, True) as f,
@@ -137,7 +136,7 @@ def open_file(
     filename: str | Path,
     mode: str,
     compression: str | None = "infer",
-    level: int | None = None,
+    compression_level: int | None = None,
     *,
     encoding: str = "utf-8",
     create_parents: bool = False,
@@ -148,32 +147,31 @@ def open_file(
     path = Path(filename)
     if path.is_dir():
         raise IsADirectoryError(path)
-    action = mode.partition(":")[0]
-    if action not in allowed:
+    if mode not in allowed:
         raise ValueError(f"Invalid mode {mode!r}, expected one of {allowed}")
-    fmt = resolve_format(path, compression, mode)
-    reading = action == "r"
-    if action == "a" and fmt and (fmt.startswith("tar") or fmt == "zip"):
+    fmt = resolve_format(path, compression)
+    reading = mode == "r"
+    if mode == "a" and fmt and (fmt.startswith("tar") or fmt == "zip"):
         raise ValueError("Cannot append to TAR or ZIP archives")
     if reading:
-        level = None
-    if level is not None:
-        if type(level) is not int:
+        compression_level = None
+    if compression_level is not None:
+        if type(compression_level) is not int:
             raise TypeError("compression_level must be an integer")
         if fmt not in (None, "tar", "zstd"):
             low = 1 if fmt.endswith("bz2") else 0
-            if not low <= level <= 9:
+            if not low <= compression_level <= 9:
                 raise ValueError(f"Expected compression_level between {low} and 9")
     codecs.lookup(encoding)
     if create_parents and not reading:
         path.parent.mkdir(parents=True, exist_ok=True)
-    separate = records and action == "a" and _needs_separator(path, fmt, encoding)
+    separate = records and mode == "a" and _needs_separator(path, fmt, encoding)
     mark = b""
     if not reading:
-        mark, encoding = _write_encoding(path, fmt, encoding, action == "a")
+        mark, encoding = _write_encoding(path, fmt, encoding, mode == "a")
     with (
-        _destination(path, action) as raw,
-        binary_stream(raw, fmt, reading, level) as binary,
+        _destination(path, mode) as raw,
+        binary_stream(raw, fmt, reading, compression_level) as binary,
     ):
         if mark:
             binary.write(mark)

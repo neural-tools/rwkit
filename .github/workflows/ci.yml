@@ -21,12 +21,13 @@ jobs:
             - run: uv sync --locked --all-extras
             - run: uvx ruff@0.17.8 check .
             - run: uvx ruff@0.17.8 format --check .
-            - run: uvx ty@1.5.0 check src
-            - run: uvx ty@1.5.0 check src --python-version 3.14
+            - run: uvx ty@1.5.0 check src tests
+            - run: uvx ty@1.5.0 check src tests --python-version 3.14
     test:
-        runs-on: ubuntu-latest
+        runs-on: ${{ matrix.os }}
         strategy:
             matrix:
+                os: [ubuntu-latest, windows-latest]
                 extras: ["", "--extra yaml"]
                 python: ["3.12", "3.13", "3.14", "3.15"]
         steps:

@@ -29,23 +29,12 @@ _SUFFIXES = {
 }
 
 
-def resolve_format(path: Path, compression: str | None, mode: str) -> str | None:
+def resolve_format(path: Path, compression: str | None) -> str | None:
     if compression == "infer":
         name = path.name.lower()
         compression = next(
             (fmt for ext, fmt in _SUFFIXES.items() if name.endswith(ext)), None
         )
-    if compression == "tgz":
-        compression = "tar.gz"
-    if ":" in mode:
-        # Accept v2 TAR modes only when they agree with the selected format.
-        fmt = "tar." + mode.partition(":")[2]
-        if fmt not in ("tar.gz", "tar.bz2", "tar.xz") or compression not in (
-            "tar",
-            fmt,
-        ):
-            raise ValueError(f"Invalid TAR mode: {mode}")
-        compression = fmt
     if compression is not None and compression not in _SUFFIXES.values():
         raise ValueError(f"Unsupported compression: {compression}")
     if compression == "zstd" and sys.version_info < (3, 14):

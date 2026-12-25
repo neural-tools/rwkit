@@ -7,7 +7,7 @@ from itertools import chain
 from pathlib import Path
 from typing import overload
 
-from .common import collect, open_file, option
+from .common import collect, open_file
 
 
 def read_text(
@@ -15,10 +15,13 @@ def read_text(
     *,
     encoding: str = "utf-8",
     compression: str | None = "infer",
-    mode: str = "r",
 ) -> str:
-    """Read the entire file with universal newline handling."""
-    with open_file(filename, mode, compression, encoding=encoding, allowed=("r",)) as f:
+    """Read the entire file, normalizing CR, LF and CRLF to LF.
+
+    Use encoding to override UTF-8. Compression follows the filename suffix.
+    Pass compression=None for plain files or a format name to override it.
+    """
+    with open_file(filename, "r", compression, encoding=encoding) as f:
         return f.read()
 
 
@@ -27,10 +30,14 @@ def iter_lines(
     *,
     encoding: str = "utf-8",
     compression: str | None = "infer",
-    mode: str = "r",
 ) -> Generator[str, None, None]:
-    """Yield one line at a time, removing only its terminating newline."""
-    with open_file(filename, mode, compression, encoding=encoding, allowed=("r",)) as f:
+    """Yield one line at a time, removing only its terminating newline.
+
+    Use encoding to override UTF-8. Compression follows the filename suffix.
+    Pass compression=None for plain files or a format name to override it.
+    Close the generator when stopping early to release the file promptly.
+    """
+    with open_file(filename, "r", compression, encoding=encoding) as f:
         for line in f:
             yield line.removesuffix("\n")
 
@@ -40,10 +47,8 @@ def read_lines(
     filename: str | Path,
     *,
     chunk_size: None = None,
-    chunksize: None = None,
     encoding: str = "utf-8",
     compression: str | None = "infer",
-    mode: str = "r",
 ) -> list[str]: ...
 
 
@@ -52,22 +57,8 @@ def read_lines(
     filename: str | Path,
     *,
     chunk_size: int,
-    chunksize: None = None,
     encoding: str = "utf-8",
     compression: str | None = "infer",
-    mode: str = "r",
-) -> Iterator[list[str]]: ...
-
-
-@overload
-def read_lines(
-    filename: str | Path,
-    *,
-    chunk_size: None = None,
-    chunksize: int,
-    encoding: str = "utf-8",
-    compression: str | None = "infer",
-    mode: str = "r",
 ) -> Iterator[list[str]]: ...
 
 
@@ -77,12 +68,15 @@ def read_lines(
     encoding: str = "utf-8",
     compression: str | None = "infer",
     chunk_size: int | None = None,
-    chunksize: int | None = None,
-    mode: str = "r",
 ) -> list[str] | Iterator[list[str]]:
-    """Return all lines or lazily yield batches of up to chunk_size lines."""
-    lines = iter_lines(filename, encoding=encoding, compression=compression, mode=mode)
-    return collect(lines, chunk_size, chunksize)
+    """Return all lines or lazily yield lists of up to chunk_size lines.
+
+    Use encoding to override UTF-8. Compression follows the filename suffix.
+    Pass compression=None for plain files or a format name to override it.
+    chunk_size must be a positive integer when provided.
+    """
+    lines = iter_lines(filename, encoding=encoding, compression=compression)
+    return collect(lines, chunk_size)
 
 
 def write_text(
@@ -94,16 +88,23 @@ def write_text(
     compression: str | None = "infer",
     compression_level: int | None = None,
     create_parents: bool = False,
-    level: int | None = None,
 ) -> None:
-    """Write text verbatim, without adding a newline."""
+    """Write one string verbatim without adding a newline.
+
+    Use encoding to override UTF-8. Compression follows the filename suffix.
+    Pass compression=None for plain files or a format name to override it.
+    Mode "w" replaces atomically and "x" creates exclusively.
+    Mode "a" appends directly outside TAR and ZIP archives.
+    Set create_parents=True to create missing directories. Omit
+    compression_level to use the default for the selected codec.
+    """
     if not isinstance(text, str):
         raise TypeError("text must be a string. Use write_lines() for multiple lines.")
     with open_file(
         filename,
         mode,
         compression,
-        option(compression_level, level, "compression_level and level"),
+        compression_level,
         encoding=encoding,
         create_parents=create_parents,
         allowed=("w", "x", "a"),
@@ -120,9 +121,17 @@ def write_lines(
     compression: str | None = "infer",
     compression_level: int | None = None,
     create_parents: bool = False,
-    level: int | None = None,
 ) -> None:
-    """Stream strings to the destination, adding a newline after each."""
+    """Stream strings, adding one LF per item. A single string is one item.
+
+    Use encoding to override UTF-8. Compression follows the filename suffix.
+    Pass compression=None for plain files or a format name to override it.
+    Mode "w" replaces atomically and "x" creates exclusively.
+    Mode "a" appends directly outside TAR and ZIP archives.
+    Appending inserts a missing record separator when needed.
+    Set create_parents=True to create missing directories. Omit
+    compression_level to use the default for the selected codec.
+    """
     if isinstance(lines, str):
         lines = (lines,)
     have_records = True
@@ -143,7 +152,7 @@ def write_lines(
         filename,
         mode,
         compression,
-        option(compression_level, level, "compression_level and level"),
+        compression_level,
         encoding=encoding,
         create_parents=create_parents,
         records=have_records,

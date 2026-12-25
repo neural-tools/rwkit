@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from .common import open_file, option
+from .common import open_file
 
 
 def _yaml():
@@ -25,11 +25,14 @@ def read_yaml(
     *,
     encoding: str = "utf-8",
     compression: str | None = "infer",
-    mode: str = "r",
 ) -> Any:
-    """Read a single YAML document using PyYAML's safe loader."""
+    """Read one YAML document using the safe loader from the yaml extra.
+
+    Use encoding to override UTF-8. Compression follows the filename suffix.
+    Pass compression=None for plain files or a format name to override it.
+    """
     yaml = _yaml()
-    with open_file(filename, mode, compression, encoding=encoding, allowed=("r",)) as f:
+    with open_file(filename, "r", compression, encoding=encoding) as f:
         return yaml.safe_load(f)
 
 
@@ -42,15 +45,21 @@ def write_yaml(
     compression: str | None = "infer",
     compression_level: int | None = None,
     create_parents: bool = False,
-    level: int | None = None,
 ) -> None:
-    """Write safe YAML without Python-specific tags, preserving key order."""
+    """Write portable YAML with the yaml extra, preserving key order.
+
+    Use encoding to override UTF-8. Compression follows the filename suffix.
+    Pass compression=None for plain files or a format name to override it.
+    Mode "w" replaces atomically and "x" creates exclusively.
+    Set create_parents=True to create missing directories. Omit
+    compression_level to use the default for the selected codec.
+    """
     yaml = _yaml()
     with open_file(
         filename,
         mode,
         compression,
-        option(compression_level, level, "compression_level and level"),
+        compression_level,
         encoding=encoding,
         create_parents=create_parents,
         allowed=("w", "x"),
