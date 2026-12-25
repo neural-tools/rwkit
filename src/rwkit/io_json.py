@@ -1,22 +1,23 @@
 """
-Text file I/O
+JSON file I/O
 """
 
+import json
 import tarfile
-from io import BytesIO
+from collections.abc import Generator
 from pathlib import Path
-from typing import Any, Generator, Iterator, List, Optional, Union
+from typing import Any
 
-from .common import open_file
+from .common import open_file, write_content
 
 
-def read_text(
-    filename: Union[str, Path],
+def read_json(
+    filename: str | Path,
     mode: str = "r",
-    compression: Optional[str] = "infer",
-) -> str:
+    compression: str | None = "infer",
+) -> Any:
     """
-    Read text file and return content as a single string.
+    Read a JSON file.
 
     Args:
         filename (Union[str, Path]): File to read.
@@ -32,36 +33,37 @@ def read_text(
         ValueError: If `mode` does not start with 'r'.
 
     Returns:
-        str: Content of file.
+        Any: A single JSON-serializable object.
     """
     # Check mode
     if not mode.startswith("r"):
         raise ValueError("Unrecognized mode: %s\nValid modes start with: 'r'" % mode)
 
     with open_file(filename, mode, compression) as (_, file_handle, is_binary):
+        assert not isinstance(file_handle, tarfile.TarInfo)
         content = file_handle.read()
 
         if is_binary:
-            return content.decode()
+            content = content.decode()
 
-        return content
+        return json.loads(content)
 
 
-def write_text(
-    filename: Union[str, Path],
-    text: str,
+def write_json(
+    filename: str | Path,
+    data: Any,
     mode: str = "w",
-    compression: Optional[str] = "infer",
-    level: Optional[int] = None,
+    compression: str | None = "infer",
+    level: int | None = None,
 ) -> None:
     """
-    Write text to a file.
+    Write a JSON-serializable object to a file.
 
     Args:
         filename (Union[str, Path]): File to write to.
-        text (str): String to write.
-        mode (str, optional): File access mode. Must start with 'w', 'x', or 'a'.
-            Defaults to 'w'.
+        data (Any): JSON-serializable object to write to file.
+        mode (str, optional): File access mode. Must start with 'w' or 'x'. Defaults to
+            'w'.
         compression (Optional[str], optional): File compression method. Options: 'bz2',
             'gzip', 'tar', 'xz', 'zip', 'zstd', None (no compression), or 'infer'. Use
             'infer' for automatic detection based on file extension. For tar archives,
@@ -74,17 +76,16 @@ def write_text(
             default level for each compression method is used. Defaults to None.
 
     Raises:
-        TypeError: If `text` is not a string.
-        ValueError: If `mode` does not start with 'w', 'x', or 'a'.
-    """
-    # Checks
-    if not isinstance(text, str):
-        raise TypeError("text must be a string. Use write_lines() for list of strings.")
+        ValueError: If `mode` does not start with 'w' or 'x'.
 
-    valid_modes = ("w", "x", "a")
+    Note:
+        A newline character is added at the end of the JSON content.
+    """
+    # Check mode
+    valid_modes = ("w", "x")
     if not mode.startswith(valid_modes):
         raise ValueError(
-            f"Unrecognized mode: {mode}\nValid modes start with: {valid_modes}"
+            "Unrecognized mode: %s\nValid modes start with: %s" % (mode, valid_modes)
         )
 
     with open_file(filename, mode, compression, level) as (
@@ -92,24 +93,19 @@ def write_text(
         file_handle,
         is_binary,
     ):
-        if is_binary:
-            text = text.encode()
+        content = json.dumps(data) + "\n"
 
-        if isinstance(file_handle, tarfile.TarInfo):
-            file_handle.size = len(text)
-            container_handle.addfile(file_handle, fileobj=BytesIO(text))
-        else:
-            file_handle.write(text)
+        write_content(container_handle, file_handle, is_binary, content)
 
 
-def _read_lines_generator(
-    filename: Union[str, Path],
+def _read_jsonl_generator(
+    filename: str | Path,
     mode: str = "r",
-    compression: Optional[str] = "infer",
+    compression: str | None = "infer",
     chunksize: int = 1,
-) -> Generator[List[str], Any, None]:
+) -> Generator[list[Any], Any, None]:
     """
-    Generator function for reading a text file line-by-line in chunks.
+    Generator that reads a JSON Lines file in chunks.
 
     Args:
         filename (Union[str, Path]): File to read.
@@ -120,30 +116,33 @@ def _read_lines_generator(
             use 'infer' with appropriate file extensions ('.tar.bz2', '.tar.gz', '.tgz',
             '.tar.xz') or use 'tar' with `mode` set to 'r:bz2', 'r:gz', or 'r:xz'.
             Defaults to 'infer'.
-        chunksize (int, optional): The number of lines to read at once. Defaults to 1.
+        chunksize (int, optional): Number of JSON-serializable objects (= lines) to read
+            as a chunk. Defaults to 1.
 
     Raises:
         ValueError: If `mode` does not start with 'r'.
         ValueError: If `chunksize` is not 1 or greater.
 
     Yields:
-        Generator[List[str], Any, None]: A list of lines from the file.
+        Generator[List[Any], Any, None]: Lists of JSON-serializable objects.
     """
-    # Checks
+    # Check mode
     if not mode.startswith("r"):
-        raise ValueError("Unrecognized mode: %s\nValid modes start with: 'r'" % mode)
+        raise ValueError("Unrecognized mode: %s\nValid modes start with: r" % mode)
 
-    if not (chunksize >= 1):
+    # Check chunksize
+    if chunksize < 1:
         raise ValueError("chunksize must be 1 or greater")
 
-    with open_file(filename, mode, compression) as (_, file_handle, is_binary):
-        chunk: List[str] = []
+    with open_file(filename, mode, compression) as (_, file_handle, is_content_binary):
+        assert not isinstance(file_handle, tarfile.TarInfo)
+        chunk: list[Any] = []
         counter = 0
         for line in file_handle:
-            if is_binary:
+            if is_content_binary:
                 line = line.decode()
 
-            chunk.append(line.rstrip("\n"))
+            chunk.append(json.loads(line))
             counter += 1
 
             # Once `chunksize` is reached, yield `chunk`
@@ -159,17 +158,17 @@ def _read_lines_generator(
             yield chunk
 
 
-def read_lines(
-    filename: Union[str, Path],
+def read_jsonl(
+    filename: str | Path,
     mode: str = "r",
-    compression: Optional[str] = "infer",
-    chunksize: Optional[int] = None,
-) -> Union[List[str], Iterator[List[str]]]:
+    compression: str | None = "infer",
+    chunksize: int | None = None,
+) -> list[Any] | Generator[list[Any], None, None]:
     """
-    Read text file and return lines as list of strings.
+    Read JSON Lines file.
 
     Args:
-        filename (Union[str, Path]): File to read.
+        filename (Union[str, Path]): Path to file.
         mode (str, optional): File access mode. Must start with 'r'. Defaults to 'r'.
         compression (Optional[str], optional): File compression method. Options: 'bz2',
             'gzip', 'tar', 'xz', 'zip', 'zstd', None (no compression), or 'infer'. Use
@@ -177,33 +176,51 @@ def read_lines(
             use 'infer' with appropriate file extensions ('.tar.bz2', '.tar.gz', '.tgz',
             '.tar.xz') or use 'tar' with `mode` set to 'r:bz2', 'r:gz', or 'r:xz'.
             Defaults to 'infer'.
-        chunksize (Optional[int], optional): If None, reads all lines at once. If
-            integer, reads the file in chunks of `chunksize` lines. Defaults to None.
+        chunksize (Optional[int], optional): If None, reads all JSON-serializable
+            objects (= lines) at once. If integer, reads the file in chunks of
+            `chunksize`. Defaults to None.
+
+    Raises:
+        ValueError: If `mode` does not start with 'r'.
+        ValueError: If `chunksize` is not None and less than 1.
 
     Returns:
-        Union[List[str], Iterator[List[str]]]: If `chunksize` is None, returns a list of
-            strings. If `chunksize` is an integer, returns an iterator that yields lists
-            of strings in chunks of `chunksize`.
+        Union[List[Any], Generator[List[Any], None, None]]: If `chunksize` is None,
+            returns a list of JSON-serializable objects. If `chunksize` is an integer,
+            returns a generator that yields lists of JSON-serializable objects in chunks
+            of `chunksize`.
     """
+    # Check mode
+    if not mode.startswith("r"):
+        raise ValueError("Unrecognized mode: %s\nValid modes start with: r" % mode)
+
     if chunksize is None:
-        return read_text(filename, mode, compression).rstrip("\n").split("\n")
+        with open_file(filename, mode, compression) as (_, file_handle, is_binary):
+            assert not isinstance(file_handle, tarfile.TarInfo)
+            content = file_handle.read()
 
-    return _read_lines_generator(filename, mode, compression, chunksize)
+            if is_binary:
+                content = content.decode()
+
+            return [json.loads(line) for line in content.rstrip("\n").split("\n")]
+
+    return _read_jsonl_generator(filename, mode, compression, chunksize)
 
 
-def write_lines(
-    filename: Union[str, Path],
-    lines: Union[str, List[str]],
+def write_jsonl(
+    filename: str | Path,
+    data: Any | list[Any],
     mode: str = "w",
-    compression: Optional[str] = "infer",
-    level: Optional[int] = None,
+    compression: str | None = "infer",
+    level: int | None = None,
 ) -> None:
     """
-    Write string or list of strings to a file with trailing newlines.
+    Write JSON-serializable object(s) to a JSON Lines file.
 
     Args:
         filename (Union[str, Path]): File to write to.
-        lines (Union[str, List[str]]): String or list of strings to write.
+        data (Union[Any, List[Any]]): JSON-serializable object (or a list thereof) to
+            write, one per line.
         mode (str, optional): File access mode. Must start with 'w', 'x', or 'a'.
             Defaults to 'w'.
         compression (Optional[str], optional): File compression method. Options: 'bz2',
@@ -218,28 +235,24 @@ def write_lines(
             default level for each compression method is used. Defaults to None.
 
     Raises:
-        TypeError: If `lines` is not a string or list of strings.
-        TypeError: If `lines` is a list with non-string elements.
-
-    Note:
-        A newline character is added after each line and at the end of the file.
+        ValueError: If `mode` does not start with 'w', 'x', or 'a'.
     """
-    # Checks
-    if isinstance(lines, str):
-        lines = [lines]
-    elif isinstance(lines, list):
-        non_string_elements = set(
-            [type(t).__name__ for t in lines if not isinstance(t, str)]
-        )
-        if non_string_elements:
-            raise TypeError(
-                "lines must be a string or list of strings, got list with %s"
-                % ", ".join(non_string_elements)
-            )
-    else:
-        raise TypeError(
-            "lines must be a string or list of strings, got %s" % type(lines).__name__
+    # Check mode
+    valid_modes = ("w", "x", "a")
+    if not mode.startswith(valid_modes):
+        raise ValueError(
+            "Unrecognized mode: %s\nValid modes start with: %s" % (mode, valid_modes)
         )
 
-    content = "\n".join(lines) + "\n"
-    write_text(filename, content, mode, compression, level)
+    with open_file(filename, mode, compression, level) as (
+        container_handle,
+        file_handle,
+        is_binary,
+    ):
+        if isinstance(data, list):
+            data_serialized = [json.dumps(item) for item in data]
+        else:
+            data_serialized = [json.dumps(data)]
+        content = "\n".join(data_serialized) + "\n"
+
+        write_content(container_handle, file_handle, is_binary, content)

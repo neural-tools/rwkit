@@ -10,7 +10,7 @@
 
 ## Installation
 
-Install `rwkit` using pip:
+`rwkit` requires Python 3.12 or newer. Install it using pip:
 
 ```bash
 pip install rwkit
@@ -21,9 +21,9 @@ pip install rwkit
 `rwkit` comes with optional features that you can install based on your needs:
 
 ```bash
-pip install rwkit[zstd]  # For Zstandard compression support
-pip install rwkit[yaml]  # For YAML file handling
-pip install rwkit[all]   # For all optional features
+pip install 'rwkit[zstd]'  # For Zstandard compression support
+pip install 'rwkit[yaml]'  # For YAML file handling
+pip install 'rwkit[yaml,zstd]'   # For all optional features
 ```
 
 ## Quick Start
@@ -218,6 +218,25 @@ for chunk in rw.read_jsonl("file.jsonl", chunksize=3):
     print(chunk)
     # Output: [{'name': 'Alice'}, {'name': 'Bob'}, {'name': 'Charlie'}]
     # ...
+```
+
+## Development
+
+From the repository root, use [uv](https://docs.astral.sh/uv/) to run the tests with both optional features and build the distributions.
+
+```bash
+uv run --locked --all-extras python -m unittest discover
+uv build
+```
+
+Run the same checks as CI. `uvx` runs the tools in isolated environments.
+The project environment provides the optional libraries for type checking.
+
+```bash
+uv sync --locked --all-extras
+uvx ruff@0.17.8 check .
+uvx ruff@0.17.8 format --check .
+uvx ty@1.5.0 check src
 ```
 
 ## License

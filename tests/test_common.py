@@ -56,14 +56,16 @@ class TestCommon(unittest.TestCase):
         ):
             with TemporaryDirectory() as tmpdir:
                 # Opening a directory raises IsADirectoryError
-                with self.assertRaises(IsADirectoryError):
-                    with open_file(
+                with (
+                    self.assertRaises(IsADirectoryError),
+                    open_file(
                         filename=tmpdir,
                         mode=mode,
                         compression=compression,
                         level=level,
-                    ) as _:
-                        pass
+                    ) as _,
+                ):
+                    pass
 
                 filepath = Path(tmpdir) / "file"
 
@@ -74,14 +76,16 @@ class TestCommon(unittest.TestCase):
                         continue
 
                     # In all other modes, unknown compression must raise ValueError
-                    with self.assertRaises(ValueError):
-                        with open_file(
+                    with (
+                        self.assertRaises(ValueError),
+                        open_file(
                             filename=filepath,
                             mode=mode,
                             compression="?",
                             level=level,
-                        ) as _:
-                            pass
+                        ) as _,
+                    ):
+                        pass
                     continue
 
                 if mode == "r":

@@ -7,9 +7,11 @@ import gzip
 import lzma
 import tarfile
 import zipfile
+from collections.abc import Generator, Iterator
 from contextlib import contextmanager
+from io import BytesIO
 from pathlib import Path
-from typing import IO, Any, Dict, Iterator, Optional, Tuple, Union
+from typing import Any, Protocol
 
 try:
     import zstandard
@@ -27,16 +29,37 @@ SUPPORTED_COMPRESSION_TYPES = (
     "zstd",
 )
 
-ContainerType = Optional[Union[object, "zstandard.ZstdCompressor"]]
+ContainerType = tarfile.TarFile | zipfile.ZipFile | None
+
+
+class FileStream(Protocol):
+    def read(self) -> Any: ...
+    def write(self, data: Any, /) -> Any: ...
+    def __iter__(self) -> Iterator[Any]: ...
+
+
+FileHandle = FileStream | tarfile.TarInfo
+
+
+def write_content(
+    container: ContainerType, handle: FileHandle, binary: bool, content: str
+) -> None:
+    if isinstance(handle, tarfile.TarInfo):
+        assert isinstance(container, tarfile.TarFile)
+        payload = content.encode()
+        handle.size = len(payload)
+        container.addfile(handle, fileobj=BytesIO(payload))
+    else:
+        handle.write(content.encode() if binary else content)
 
 
 @contextmanager
 def open_file(
-    filename: Union[str, Path],
+    filename: str | Path,
     mode: str,
-    compression: Optional[str] = None,
-    level: Optional[int] = None,
-) -> Iterator[Tuple[ContainerType, IO, bool]]:
+    compression: str | None = None,
+    level: int | None = None,
+) -> Generator[tuple[ContainerType, FileHandle, bool], None, None]:
     """
     Open a file with optional compression as a context manager.
 
@@ -56,7 +79,7 @@ def open_file(
             default level for each compression method is used. Defaults to None.
 
     Yields:
-        Iterator[Tuple[ContainerType, IO, bool]]: A tuple containing:
+        Generator[tuple[ContainerType, FileHandle, bool], None, None]: A tuple containing:
             - ContainerType: The container handle (e.g., TarFile, ZipFile) if
               applicable, else None.
             - IO: The file handle for reading or writing.
@@ -79,7 +102,7 @@ def open_file(
     Note:
         This function returns a context manager and is best used with a 'with'
         statement. The ContainerType in the returned tuple is defined as:
-        ContainerType = Optional[Union[object, "zstandard.ZstdCompressor"]]
+        ContainerType = tarfile.TarFile | zipfile.ZipFile | None
     """
     # Check: `filename` cannot be a directory
     filepath = Path(filename)
@@ -137,7 +160,7 @@ def open_file(
         # Reading mode does not require a compression level
         level = None
 
-    kwargs: Dict[str, Any] = {"mode": mode}
+    kwargs: dict[str, Any] = {"mode": mode}
     if compression is None:
         with open(filename, **kwargs) as file_handle:
             yield None, file_handle, False
@@ -158,6 +181,8 @@ def open_file(
                 if len(file_list) != 1:
                     raise ValueError("tar archive must contain exactly 1 file")
                 file_handle = container_handle.extractfile(file_list[0])
+                if file_handle is None:
+                    raise ValueError("tar member must be a file")
             elif mode.startswith(("w", "x")):
                 file_handle = tarfile.TarInfo(name="data")
             elif mode.startswith("a"):
@@ -204,7 +229,7 @@ def open_file(
                 file_in_container = "data"
                 # files in zip archive must be opened in write mode
                 mode = "w"
-            elif mode == "a":
+            else:
                 raise ValueError("zip does not support append mode")
 
             with container_handle.open(file_in_container, mode=mode) as file_handle:

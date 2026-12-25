@@ -3,11 +3,10 @@ YAML file I/O
 """
 
 import tarfile
-from io import BytesIO
 from pathlib import Path
-from typing import Any, Optional, Union
+from typing import Any
 
-from .common import open_file
+from .common import open_file, write_content
 
 try:
     import yaml
@@ -18,9 +17,9 @@ except ImportError:
 
 
 def read_yaml(
-    filename: Union[str, Path],
+    filename: str | Path,
     mode: str = "r",
-    compression: Optional[str] = "infer",
+    compression: str | None = "infer",
 ) -> Any:
     """
     Read a YAML file.
@@ -56,6 +55,7 @@ def read_yaml(
         raise ValueError("Unrecognized mode: %s\nValid modes start with: r" % mode)
 
     with open_file(filename, mode, compression) as (_, file_handle, is_content_binary):
+        assert not isinstance(file_handle, tarfile.TarInfo)
         content = file_handle.read()
 
         if is_content_binary:
@@ -65,11 +65,11 @@ def read_yaml(
 
 
 def write_yaml(
-    filename: Union[str, Path],
+    filename: str | Path,
     data: Any,
     mode: str = "w",
-    compression: Optional[str] = "infer",
-    level: Optional[int] = None,
+    compression: str | None = "infer",
+    level: int | None = None,
 ) -> None:
     """
     Write a YAML-serializable object to a YAML file.
@@ -117,12 +117,4 @@ def write_yaml(
     ):
         content = yaml.dump(data, sort_keys=False)
 
-        if is_content_binary:
-            content = content.encode()
-
-        # Write out
-        if isinstance(file_handle, tarfile.TarInfo):
-            file_handle.size = len(content)
-            container_handle.addfile(file_handle, fileobj=BytesIO(content))
-        else:
-            file_handle.write(content)
+        write_content(container_handle, file_handle, is_content_binary, content)
