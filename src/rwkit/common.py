@@ -79,7 +79,7 @@ def open_file(
             default level for each compression method is used. Defaults to None.
 
     Yields:
-        Generator[tuple[ContainerType, FileHandle, bool], None, None]: A tuple containing:
+        A tuple containing:
             - ContainerType: The container handle (e.g., TarFile, ZipFile) if
               applicable, else None.
             - IO: The file handle for reading or writing.
