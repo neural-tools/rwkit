@@ -7,6 +7,7 @@ import gzip
 import itertools
 import json
 import lzma
+import sys
 import tarfile
 import unittest
 import zipfile
@@ -14,7 +15,9 @@ from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import zstandard
+if sys.version_info >= (3, 14):
+    from compression import zstd
+
 
 from rwkit.io_json import read_json, read_jsonl, write_json, write_jsonl
 
@@ -53,7 +56,7 @@ class TestJson(unittest.TestCase):
             "tar.xz",
             "xz",
             "zip",
-            "zstd",
+            *(("zstd",) if sys.version_info >= (3, 14) else ()),
         )
 
         for (
@@ -67,7 +70,12 @@ class TestJson(unittest.TestCase):
             compression_list,
             infer_list,
         ):
-            with TemporaryDirectory() as tmpdir:
+            with (
+                self.subTest(
+                    compression=compression, infer=infer, suffix=add_file_extension
+                ),
+                TemporaryDirectory() as tmpdir,
+            ):
                 filepath = Path(tmpdir) / "file"
 
                 content = json.dumps(data_expected)
@@ -120,7 +128,7 @@ class TestJson(unittest.TestCase):
                 elif compression == "zstd":
                     if add_file_extension:
                         filepath = filepath.with_suffix(".zst")
-                    with zstandard.open(filepath, mode="w") as handle:
+                    with zstd.open(filepath, mode="wt") as handle:
                         handle.write(content)
                 else:
                     raise NotImplementedError(compression)
@@ -203,7 +211,7 @@ class TestJson(unittest.TestCase):
             "tar.xz",
             "xz",
             "zip",
-            "zstd",
+            *(("zstd",) if sys.version_info >= (3, 14) else ()),
             "?",
         )
         infer_list = [True, False]
@@ -222,7 +230,12 @@ class TestJson(unittest.TestCase):
             infer_list,
             modes_list,
         ):
-            with TemporaryDirectory() as tmpdir:
+            with (
+                self.subTest(
+                    compression=compression, infer=infer, suffix=add_file_extension
+                ),
+                TemporaryDirectory() as tmpdir,
+            ):
                 filepath = Path(tmpdir) / "file"
 
                 if add_file_extension:
@@ -340,7 +353,7 @@ class TestJson(unittest.TestCase):
                         ) as file_handle:
                             content = file_handle.read().decode()
                 elif compression == "zstd":
-                    with zstandard.open(filepath, mode="r") as handle:
+                    with zstd.open(filepath, mode="rt") as handle:
                         content = handle.read()
                 else:
                     raise NotImplementedError(compression)
@@ -388,7 +401,7 @@ class TestJson(unittest.TestCase):
             "tar.xz",
             "xz",
             "zip",
-            "zstd",
+            *(("zstd",) if sys.version_info >= (3, 14) else ()),
             "?",
         )
         infer_list = [True, False]
@@ -407,7 +420,12 @@ class TestJson(unittest.TestCase):
             infer_list,
             modes_list,
         ):
-            with TemporaryDirectory() as tmpdir:
+            with (
+                self.subTest(
+                    compression=compression, infer=infer, suffix=add_file_extension
+                ),
+                TemporaryDirectory() as tmpdir,
+            ):
                 filepath = Path(tmpdir) / "file"
 
                 if add_file_extension:
@@ -551,7 +569,7 @@ class TestJson(unittest.TestCase):
             "tar.xz",
             "xz",
             "zip",
-            "zstd",
+            *(("zstd",) if sys.version_info >= (3, 14) else ()),
         )
         modes_list = ("r", "w", "x", "a", "?")
 
@@ -568,7 +586,12 @@ class TestJson(unittest.TestCase):
             infer_list,
             modes_list,
         ):
-            with TemporaryDirectory() as tmpdir:
+            with (
+                self.subTest(
+                    compression=compression, infer=infer, suffix=add_file_extension
+                ),
+                TemporaryDirectory() as tmpdir,
+            ):
                 filepath = Path(tmpdir) / "file"
 
                 if not mode.startswith("r"):
@@ -638,7 +661,7 @@ class TestJson(unittest.TestCase):
                 elif compression == "zstd":
                     if add_file_extension:
                         filepath = filepath.with_suffix(".zst")
-                    with zstandard.open(filepath, mode="w") as handle:
+                    with zstd.open(filepath, mode="wt") as handle:
                         handle.write(content)
                 else:
                     raise NotImplementedError(compression)
@@ -795,7 +818,7 @@ class TestJson(unittest.TestCase):
             "tar.xz",
             "xz",
             "zip",
-            "zstd",
+            *(("zstd",) if sys.version_info >= (3, 14) else ()),
             "?",
         )
         infer_list = [True, False]
@@ -814,7 +837,12 @@ class TestJson(unittest.TestCase):
             infer_list,
             modes_list,
         ):
-            with TemporaryDirectory() as tmpdir:
+            with (
+                self.subTest(
+                    compression=compression, infer=infer, suffix=add_file_extension
+                ),
+                TemporaryDirectory() as tmpdir,
+            ):
                 filepath = Path(tmpdir) / "file"
 
                 if add_file_extension:
@@ -932,7 +960,7 @@ class TestJson(unittest.TestCase):
                         ) as file_handle:
                             content = file_handle.read().decode()
                 elif compression == "zstd":
-                    with zstandard.open(filepath, mode="r") as handle:
+                    with zstd.open(filepath, mode="rt") as handle:
                         content = handle.read()
                 else:
                     raise NotImplementedError(compression)
@@ -987,7 +1015,7 @@ class TestJson(unittest.TestCase):
             "tar.xz",
             "xz",
             "zip",
-            "zstd",
+            *(("zstd",) if sys.version_info >= (3, 14) else ()),
             "?",
         )
         infer_list = [True, False]
@@ -1006,7 +1034,12 @@ class TestJson(unittest.TestCase):
             infer_list,
             modes_list,
         ):
-            with TemporaryDirectory() as tmpdir:
+            with (
+                self.subTest(
+                    compression=compression, infer=infer, suffix=add_file_extension
+                ),
+                TemporaryDirectory() as tmpdir,
+            ):
                 filepath = Path(tmpdir) / "file"
 
                 if add_file_extension:

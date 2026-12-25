@@ -6,6 +6,7 @@ import bz2
 import gzip
 import itertools
 import lzma
+import sys
 import tarfile
 import unittest
 import zipfile
@@ -13,7 +14,9 @@ from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import zstandard
+if sys.version_info >= (3, 14):
+    from compression import zstd
+
 
 from rwkit.io_text import read_lines, read_text, write_lines, write_text
 
@@ -43,7 +46,7 @@ class TestText(unittest.TestCase):
             "tar.xz",
             "xz",
             "zip",
-            "zstd",
+            *(("zstd",) if sys.version_info >= (3, 14) else ()),
         )
 
         for (
@@ -59,7 +62,12 @@ class TestText(unittest.TestCase):
         ):
             text_expected = text
 
-            with TemporaryDirectory() as tmpdir:
+            with (
+                self.subTest(
+                    compression=compression, infer=infer, suffix=add_file_extension
+                ),
+                TemporaryDirectory() as tmpdir,
+            ):
                 filepath = Path(tmpdir) / "file"
 
                 content = text
@@ -112,7 +120,7 @@ class TestText(unittest.TestCase):
                 elif compression == "zstd":
                     if add_file_extension:
                         filepath = filepath.with_suffix(".zst")
-                    with zstandard.open(filepath, mode="w") as handle:
+                    with zstd.open(filepath, mode="wt") as handle:
                         handle.write(content)
                 else:
                     raise NotImplementedError(compression)
@@ -204,7 +212,7 @@ class TestText(unittest.TestCase):
             "tar.xz",
             "xz",
             "zip",
-            "zstd",
+            *(("zstd",) if sys.version_info >= (3, 14) else ()),
             "?",
         )
         infer_list = [True, False]
@@ -222,7 +230,12 @@ class TestText(unittest.TestCase):
         ):
             text_expected = text
 
-            with TemporaryDirectory() as tmpdir:
+            with (
+                self.subTest(
+                    compression=compression, infer=infer, suffix=add_file_extension
+                ),
+                TemporaryDirectory() as tmpdir,
+            ):
                 filepath = Path(tmpdir) / "file"
 
                 if add_file_extension:
@@ -324,7 +337,7 @@ class TestText(unittest.TestCase):
                         ) as file_handle:
                             content = file_handle.read().decode()
                 elif compression == "zstd":
-                    with zstandard.open(filepath, mode="r") as handle:
+                    with zstd.open(filepath, mode="rt") as handle:
                         content = handle.read()
                 else:
                     raise NotImplementedError(compression)
@@ -405,7 +418,7 @@ class TestText(unittest.TestCase):
                         ) as handle:
                             content = handle.read().decode()
                     elif compression == "zstd":
-                        with zstandard.open(filepath, mode="r") as handle:
+                        with zstd.open(filepath, mode="rt") as handle:
                             content = handle.read()
                     else:
                         raise NotImplementedError(compression)
@@ -441,7 +454,7 @@ class TestText(unittest.TestCase):
             "tar.xz",
             "xz",
             "zip",
-            "zstd",
+            *(("zstd",) if sys.version_info >= (3, 14) else ()),
             "?",
         )
         infer_list = [True, False]
@@ -459,7 +472,12 @@ class TestText(unittest.TestCase):
         ):
             text_expected = text
 
-            with TemporaryDirectory() as tmpdir:
+            with (
+                self.subTest(
+                    compression=compression, infer=infer, suffix=add_file_extension
+                ),
+                TemporaryDirectory() as tmpdir,
+            ):
                 filepath = Path(tmpdir) / "file"
 
                 if add_file_extension:
@@ -645,13 +663,18 @@ class TestText(unittest.TestCase):
             "tar.xz",
             "xz",
             "zip",
-            "zstd",
+            *(("zstd",) if sys.version_info >= (3, 14) else ()),
         )
 
         for add_file_extension, compression, infer in itertools.product(
             add_file_extension_list, compression_list, infer_list
         ):
-            with TemporaryDirectory() as tmpdir:
+            with (
+                self.subTest(
+                    compression=compression, infer=infer, suffix=add_file_extension
+                ),
+                TemporaryDirectory() as tmpdir,
+            ):
                 filepath = Path(tmpdir) / "file"
 
                 # Write to file
@@ -701,7 +724,7 @@ class TestText(unittest.TestCase):
                 elif compression == "zstd":
                     if add_file_extension:
                         filepath = filepath.with_suffix(".zst")
-                    with zstandard.open(filepath, mode="w") as handle:
+                    with zstd.open(filepath, mode="wt") as handle:
                         handle.write(content)
                 else:
                     raise NotImplementedError(compression)
@@ -826,7 +849,7 @@ class TestText(unittest.TestCase):
             "tar.xz",
             "xz",
             "zip",
-            "zstd",
+            *(("zstd",) if sys.version_info >= (3, 14) else ()),
             "?",
         )
         infer_list = [True, False]
@@ -834,7 +857,12 @@ class TestText(unittest.TestCase):
         for add_file_extension, compression, infer in itertools.product(
             add_file_extension_list, compression_list, infer_list
         ):
-            with TemporaryDirectory() as tmpdir:
+            with (
+                self.subTest(
+                    compression=compression, infer=infer, suffix=add_file_extension
+                ),
+                TemporaryDirectory() as tmpdir,
+            ):
                 filepath = Path(tmpdir) / "file"
 
                 if add_file_extension:
@@ -936,7 +964,7 @@ class TestText(unittest.TestCase):
                         ) as file_handle:
                             content = file_handle.read().decode()
                 elif compression == "zstd":
-                    with zstandard.open(filepath, mode="r") as handle:
+                    with zstd.open(filepath, mode="rt") as handle:
                         content = handle.read()
                 else:
                     raise NotImplementedError(compression)
@@ -1011,7 +1039,7 @@ class TestText(unittest.TestCase):
                     with lzma.open(filepath, format=lzma.FORMAT_XZ, mode="r") as handle:
                         content = handle.read().decode()
                 elif compression == "zstd":
-                    with zstandard.open(filepath, mode="r") as handle:
+                    with zstd.open(filepath, mode="rt") as handle:
                         content = handle.read()
                 else:
                     raise NotImplementedError(compression)
@@ -1048,7 +1076,7 @@ class TestText(unittest.TestCase):
             "tar.xz",
             "xz",
             "zip",
-            "zstd",
+            *(("zstd",) if sys.version_info >= (3, 14) else ()),
             "?",
         )
         infer_list = [True, False]
@@ -1056,7 +1084,12 @@ class TestText(unittest.TestCase):
         for add_file_extension, compression, infer in itertools.product(
             add_file_extension_list, compression_list, infer_list
         ):
-            with TemporaryDirectory() as tmpdir:
+            with (
+                self.subTest(
+                    compression=compression, infer=infer, suffix=add_file_extension
+                ),
+                TemporaryDirectory() as tmpdir,
+            ):
                 filepath = Path(tmpdir) / "file"
 
                 if add_file_extension:

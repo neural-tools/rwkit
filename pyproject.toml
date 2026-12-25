@@ -15,7 +15,6 @@ dependencies = []
 Repository = "https://github.com/neural-tools/rwkit"
 
 [project.optional-dependencies]
-zstd = ["zstandard>=0.15.0"]
 yaml = ["pyyaml>=5.1.2"]
 
 [build-system]

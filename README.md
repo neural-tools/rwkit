@@ -1,244 +1,180 @@
 # rwkit
 
-`rwkit` is a Python package that simplifies reading and writing various file formats, including text, json, jsonl and yaml. It supports transparent handling of compression, and allows for processing large files in chunks.
+Read and write text, JSON, JSON Lines and YAML with the same API for plain and
+compressed files. Compression follows the filename by default.
 
-## Features
+```python
+import rwkit as rw
 
--   Easy-to-use functions for reading and writing text, json, jsonl and yaml files.
--   Transparent compression support: bz2, gzip, tar, tar.bz2, tar.gz, tar.xz, xz, zip, zstd.
--   Generator functions for processing large files in chunks.
+rw.write_json("config.json.gz", {"language": "de"}, indent=2)
+config = rw.read_json("config.json.gz")
+```
 
 ## Installation
 
-`rwkit` requires Python 3.12 or newer. Install it using pip:
+Python 3.12 or newer is required. The base package uses only the standard library.
 
-```bash
+```sh
+uv add rwkit
+# Or with pip
 pip install rwkit
 ```
 
-### Optional Dependencies
+YAML is the only optional dependency. Install it with `uv add 'rwkit[yaml]'`
+or `pip install 'rwkit[yaml]'`.
 
-`rwkit` comes with optional features that you can install based on your needs:
+**Zstandard requires Python 3.14+** with the standard-library
+`compression.zstd` module. No extra is needed. On Python 3.12 and 3.13, rwkit 3
+raises `RuntimeError` for Zstandard requests. If you need Zstandard on those
+versions, use `rwkit[zstd]==2.0.0`.
 
-```bash
-pip install 'rwkit[zstd]'  # For Zstandard compression support
-pip install 'rwkit[yaml]'  # For YAML file handling
-pip install 'rwkit[yaml,zstd]'   # For all optional features
-```
-
-## Quick Start
-
-Here are some examples to get you started:
-
-### Reading and Writing Text Files
-
-Using a single string:
+## Text and lines
 
 ```python
 import rwkit as rw
 
+rw.write_text("message.txt", "Hello")
+rw.write_text("message.txt", "!", mode="a")
+assert rw.read_text("message.txt") == "Hello!"
 
-# Sample text
-text = "Hello, rwkit!"
-
-# Write a string
-rw.write_text("file.txt", text)
-
-# Append another string
-rw.write_text("file.txt", "\nNice to meet you.", mode="a")
-
-# Read file
-loaded_text = rw.read_text("file.txt")
-
-print(loaded_text)
-# Output: 'Hello, rwkit!\nNice to meet you.'
+rw.write_lines("items.txt.xz", ["one", "", "two"])
+rw.write_lines("items.txt.xz", "three", mode="a")
+assert rw.read_lines("items.txt.xz") == ["one", "", "two", "three"]
 ```
 
-... using lines (= list of strings):
+- `write_text` adds no newline. `write_lines` adds one LF after each input string.
+  A single string counts as one item. Pass strings without line terminators.
+- `read_text` normalizes CR, CRLF and LF to LF. `read_lines` removes the terminator
+  of each line and preserves blank lines. Empty files produce an empty list.
+- All functions default to UTF-8. Pass `encoding="latin-1"`, for example, to
+  select a different codec for both reading and writing.
+
+## JSON and YAML
 
 ```python
 import rwkit as rw
 
+data = {"city": "Zürich", "temperatures": [4, 7, 8]}
+rw.write_json("weather.json", data, indent=2, sort_keys=True, ensure_ascii=False)
+assert rw.read_json("weather.json") == data
 
-# Sample
-lines = ["Hello, rwkit!", "Nice to meet you."]
-
-# Write lines, each element on its own line (separated by '\n')
-rw.write_lines("file.txt", lines)
-
-# Append a line(s)
-rw.write_lines("file.txt", "What a beautiful day.", mode="a")
-
-# Read file (transparently splits on '\n')
-loaded_lines = rw.read_lines("file.txt")
-
-print(loaded_lines)
-# Output: ['Hello, rwkit!', 'Nice to meet you.', 'What a beautiful day.']
+# Requires the yaml extra
+rw.write_yaml("weather.yaml.gz", data)
+assert rw.read_yaml("weather.yaml.gz") == data
 ```
 
-### Reading and Writing JSON Files
+JSON output defaults to `indent=None`, `sort_keys=False` and `ensure_ascii=True`.
+YAML uses PyYAML's safe loader and dumper. Use portable data types. For example,
+a Python tuple is saved as a YAML sequence and read back as a list.
 
-Using a single object:
+## Streaming and batches
 
 ```python
 import rwkit as rw
 
+rw.write_jsonl("rows.jsonl.gz", ({"id": i} for i in range(1000)))
 
-# Sample data
-data = {"name": "Alice", "age": 25}
+for row in rw.iter_jsonl("rows.jsonl.gz"):
+    print(row["id"])
 
-# Write data to a JSON file
-rw.write_json("file.json", data)
-
-# Read data
-loaded_data = rw.read_json("file.json")
-
-print(loaded_data)
-# Output: {'name': 'Alice', 'age': 25}
+for batch in rw.read_jsonl("rows.jsonl.gz", chunk_size=100):
+    print(len(batch))
 ```
 
-### Reading and Writing JSONL (= JSON Lines) Files
+| Format | Read into memory | Iterate one item at a time | Write an iterable |
+| --- | --- | --- | --- |
+| Text lines | `read_lines` | `iter_lines` | `write_lines` |
+| JSON Lines | `read_jsonl` | `iter_jsonl` | `write_jsonl` |
 
-Using multiple objects, each on their own line. This format is especially useful for large files that are processed in chunks (see also below).
+Both list readers accept a positive integer `chunk_size` to return an iterator
+over lists. The last list may be shorter. When stopping an iterator early,
+use `contextlib.closing` with `iter_lines` or `iter_jsonl` for prompt cleanup.
 
-```python
-import rwkit as rw
+`write_jsonl` accepts a single mapping, string or JSON scalar, or an iterable
+of records. Use `[[1, 2]]` to write a single array record. An empty iterable
+writes zero records. Both `sort_keys` and `ensure_ascii` work as for JSON.
+Blank or malformed records raise `json.JSONDecodeError` with the filename and
+one-based record number.
 
+## Writing files
 
-# Sample data
-data = [
-    {"name": "Alice", "age": 25},
-    {"name": "Bob", "age": 30},
-]
+| Mode | Behavior |
+| --- | --- |
+| `"w"` (default) | Replace the destination only after the new file is complete |
+| `"x"` | Create a new file exclusively, raising `FileExistsError` if it exists |
+| `"a"` | Append text, lines or JSONL to a plain file or compressed stream |
 
-# Write data to a JSONL file
-rw.write_jsonl("file.jsonl", data)
+Use `create_parents=True` to create missing directories. Overwrites stage a
+temporary file in the destination directory and use atomic replacement.
+This needs directory write access and enough space for the new file.
+Existing symlinks are followed. Replacement preserves ordinary permission
+bits, but creates a new inode, so hard links still reference the old contents.
+New staged files have private permissions on POSIX. Exclusive creation uses
+a hard link and requires filesystem support for it.
 
-# Read data
-loaded_data = rw.read_jsonl("file.jsonl")
-
-print(loaded_data)
-# Output: [{'name': 'Alice', 'age': 25}, {'name': 'Bob', 'age': 30}]
-```
-
-### Reading and Writing YAML Files
-
-Note: Requires `pyyaml` package.
-
-```python
-import rwkit as rw
-
-
-# Sample data
-data = {"name": "Alice", "age": 25}
-
-# Write to a YAML file
-rw.write_yaml("file.yaml", data)
-
-# Read a YAML file
-loaded_data = rw.read_yaml("file.yaml")
-
-print(loaded_data)
-# Output: {'name': 'Alice', 'age': 25}
-```
+Append writes directly and can leave partial results if interrupted.
+Line and JSONL appends check for a missing final newline and insert it when
+needed. This can require reading the entire compressed stream, so batch
+records into one call when possible. Use one writer per destination.
 
 ## Compression
 
-`rwkit` supports various compression formats via argument `compression`. The default is `compression='infer'`, which tries to infer it from the filename extension:
+The default `compression="infer"` uses the filename suffix, ignoring case.
+Unknown suffixes select plain files. Pass `compression=None` to disable inference
+or select a format explicitly, even without a matching extension.
 
 ```python
 import rwkit as rw
 
-
-# Sample text
-text = "Hello, rwkit!"
-
-# Write to a gzip compressed text file, inferred from the filename extension
-rw.write_text("file.txt.gz", text)
-
-# Read a gzip compressed text file
-loaded_text = rw.read_text("file.txt.gz")
-
-print(loaded_text)
-# Output: 'Hello, rwkit!'
+rw.write_text("backup", "Hello", compression="tar.gz", compression_level=6)
+assert rw.read_text("backup", compression="tar.gz") == "Hello"
 ```
 
-Alternatively, specify `compression` explicitly (see all available options in table
-below):
+| Suffix | Compression | Level |
+| --- | --- | --- |
+| `.gz` | `gzip` | 0–9 |
+| `.bz2` | `bz2` | 1–9 |
+| `.xz` | `xz` | 0–9 |
+| `.zip` | `zip` (DEFLATE) | 0–9 |
+| `.tar` | `tar` | No compression |
+| `.tar.gz`, `.tgz` | `tar.gz` | 0–9 |
+| `.tar.bz2` | `tar.bz2` | 1–9 |
+| `.tar.xz` | `tar.xz` | 0–9 |
+| `.zst`, `.zstd` | `zstd` (Python 3.14+) | Native Zstandard levels |
 
-```python
-import rwkit as rw
+Omit `compression_level` for the codec default. TAR and ZIP archives must
+contain exactly one file and do not support append. The member created by
+rwkit is named `data`. TAR writes buffer the member to determine its size,
+spilling to temporary storage above 8 MiB.
 
+## Migrating from 2.x
 
-# Sample text
-text = "Hello, rwkit!"
-
-# Write to a gzip compressed text file, explicitly specified
-rw.write_text("file.txt.gz", text, compression="gzip")
-
-# Read a gzip compressed text file, explicitly specified
-loaded_text = rw.read_text("file.txt.gz", compression="gzip")
-
-print(loaded_text)
-# Output: 'Hello, rwkit!'
-```
-
-When `compression='infer'`, the following rules apply:
-
-| File extension    | Inferred compression |
-| ----------------- | -------------------- |
-| `.tar`            | `tar`                |
-| `.tar.bz2`        | `tar.bz2`            |
-| `.tar.gz`         | `tar.gz`             |
-| `.tar.xz`         | `tar.xz`             |
-| `.bz2`            | `bz2`                |
-| `.gz`             | `gzip`               |
-| `.xz`             | `xz`                 |
-| `.zip`            | `zip`                |
-| `.zst`            | `zstd`               |
-| [everything else] | None                 |
-
-## Reading Large Files in Chunks
-
-Both text and jsonl files can be read in chunks using the `chunksize` argument. This
-also works in combination with `compression`.
-
-```python
-import rwkit as rw
-
-
-# Assume a large text file, optionally compressed
-for chunk in rw.read_lines("file.txt", chunksize=3):
-    print(chunk)
-    # Output: ['Hello, rwkit!', 'Nice to meet you.', 'What a beautiful day.']
-    # ...
-
-# The same works for jsonl files
-for chunk in rw.read_jsonl("file.jsonl", chunksize=3):
-    print(chunk)
-    # Output: [{'name': 'Alice'}, {'name': 'Bob'}, {'name': 'Charlie'}]
-    # ...
-```
+- Pass optional arguments by keyword. Use `chunk_size` and `compression_level`.
+  The previous `chunksize` and `level` keywords remain available as aliases.
+- Omit the read mode. Binary and update modes are rejected. Legacy modes
+  such as `mode="w:gz", compression="tar"` still work.
+- Use Python 3.14+ for Zstandard. Remove the `zstd` extra.
+- Check code that relied on empty files producing a blank line, trailing
+  blank lines disappearing, or the platform's default encoding.
+- JSONL treats tuples and other iterables as sequences of records. Wrap an
+  array in an outer list to write it as one record.
 
 ## Development
 
-From the repository root, use [uv](https://docs.astral.sh/uv/) to run the tests with both optional features and build the distributions.
+Run the base and YAML suites in separate environments. CI tests both on
+Python 3.12–3.15. Ruff and ty run in isolated tool environments.
 
-```bash
-uv run --locked --all-extras python -m unittest discover
-uv build
-```
-
-Run the same checks as CI. `uvx` runs the tools in isolated environments.
-The project environment provides the optional libraries for type checking.
-
-```bash
+```sh
+uv run --isolated --locked python -m unittest discover
+uv run --isolated --locked --extra yaml python -m unittest discover
 uv sync --locked --all-extras
 uvx ruff@0.17.8 check .
 uvx ruff@0.17.8 format --check .
 uvx ty@1.5.0 check src
+uvx ty@1.5.0 check src --python-version 3.14
+uv build
 ```
 
 ## License
 
-`rwkit` is released under the Apache License Version 2.0. See the LICENSE file for details.
+[Apache License 2.0](LICENSE)

@@ -1,250 +1,183 @@
-"""
-Common functions
-"""
+"""Shared validation, text streams, and transactional file replacement."""
 
-import bz2
-import gzip
-import lzma
-import tarfile
-import zipfile
-from collections.abc import Generator, Iterator
+from __future__ import annotations
+
+import codecs
+import io
+import os
+import stat
+import sys
+import tempfile
+from collections.abc import Generator, Iterable, Iterator
 from contextlib import contextmanager
-from io import BytesIO
+from itertools import batched
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
 
-try:
-    import zstandard
-
-    _HAVE_ZSTD = True
-except ImportError:
-    _HAVE_ZSTD = False
-
-SUPPORTED_COMPRESSION_TYPES = (
-    "bz2",
-    "gzip",
-    "tar",
-    "xz",
-    "zip",
-    "zstd",
-)
-
-ContainerType = tarfile.TarFile | zipfile.ZipFile | None
+from ._compression import binary_stream, resolve_format
 
 
-class FileStream(Protocol):
-    def read(self) -> Any: ...
-    def write(self, data: Any, /) -> Any: ...
-    def __iter__(self) -> Iterator[Any]: ...
+def option(primary: int | None, alias: int | None, name: str) -> int | None:
+    if primary is not None and alias is not None:
+        raise TypeError(f"Specify only one of {name}")
+    return alias if primary is None else primary
 
 
-FileHandle = FileStream | tarfile.TarInfo
+def collect[T](
+    items: Iterable[T], chunk_size: int | None, chunksize: int | None
+) -> list[T] | Iterator[list[T]]:
+    size = option(chunk_size, chunksize, "chunk_size and chunksize")
+    if size is None:
+        return list(items)
+    if type(size) is not int or size < 1:
+        raise ValueError("chunk_size must be a positive integer")
+    return (list(group) for group in batched(items, size))
 
 
-def write_content(
-    container: ContainerType, handle: FileHandle, binary: bool, content: str
-) -> None:
-    if isinstance(handle, tarfile.TarInfo):
-        assert isinstance(container, tarfile.TarFile)
-        payload = content.encode()
-        handle.size = len(payload)
-        container.addfile(handle, fileobj=BytesIO(payload))
-    else:
-        handle.write(content.encode() if binary else content)
+@contextmanager
+def _destination(path: Path, mode: str) -> Generator[io.BufferedIOBase]:
+    if mode == "r":
+        with path.open("rb") as stream:
+            yield stream
+        return
+    if mode == "a":
+        with path.open("ab") as stream:
+            yield stream
+        return
+
+    # Follow existing symlinks for overwrite, never for exclusive creation.
+    if mode == "x" and os.path.lexists(path):
+        raise FileExistsError(path)
+    target = path.resolve() if path.is_symlink() else path
+    permissions = None
+    if target.exists():
+        info = target.stat()
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"Expected a regular file: {target}")
+        if not os.access(target, os.W_OK):
+            raise PermissionError(target)
+        permissions = stat.S_IMODE(info.st_mode) & 0o777
+
+    fd, name = tempfile.mkstemp(dir=target.parent, prefix=".rwkit-")
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            yield stream
+        if permissions is not None:
+            os.chmod(name, permissions)
+        if mode == "x":
+            # Linking fails atomically if another writer created the file.
+            os.link(name, target)
+        else:
+            os.replace(name, target)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+@contextmanager
+def _text(binary: Any, encoding: str, reading: bool) -> Generator[io.TextIOWrapper]:
+    stream = io.TextIOWrapper(
+        binary, encoding=encoding, newline=None if reading else "\n"
+    )
+    try:
+        yield stream
+    finally:
+        # The outer context owns the stream (TAR still needs its spool).
+        stream.detach()
+
+
+def _write_encoding(
+    path: Path, fmt: str | None, encoding: str, append: bool
+) -> tuple[bytes, str]:
+    # A compressed stream may not be seekable. Manage byte-order marks once
+    # per logical file, including when appending a new compressed frame.
+    name = codecs.lookup(encoding).name
+    if name not in ("utf-8-sig", "utf-16", "utf-32"):
+        return b"", encoding
+    prefix = b""
+    if append and path.exists() and path.stat().st_size:
+        with path.open("rb") as raw, binary_stream(raw, fmt, True, None) as binary:
+            prefix = binary.read(4)
+    if name == "utf-8-sig":
+        return (b"" if prefix else codecs.BOM_UTF8), "utf-8"
+    little, big = (
+        (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)
+        if name == "utf-16"
+        else (codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)
+    )
+    if prefix and not prefix.startswith((little, big)):
+        raise UnicodeError(f"Existing {name} file has no byte order mark")
+    use_le = prefix.startswith(little) if prefix else sys.byteorder == "little"
+    mark = little if use_le else big
+    return (b"" if prefix else mark), name + ("-le" if use_le else "-be")
+
+
+def _needs_separator(path: Path, fmt: str | None, encoding: str) -> bool:
+    if not path.exists() or not path.stat().st_size:
+        return False
+    with path.open("rb") as raw:
+        if fmt is None and codecs.lookup(encoding).name in (
+            "utf-8",
+            "ascii",
+            "iso8859-1",
+        ):
+            raw.seek(-1, os.SEEK_END)
+            return raw.read(1) not in (b"\r", b"\n")
+        with (
+            binary_stream(raw, fmt, True, None) as binary,
+            _text(binary, encoding, True) as f,
+        ):
+            last = ""
+            while block := f.read(65536):
+                last = block[-1]
+            return bool(last and last != "\n")
 
 
 @contextmanager
 def open_file(
     filename: str | Path,
     mode: str,
-    compression: str | None = None,
+    compression: str | None = "infer",
     level: int | None = None,
-) -> Generator[tuple[ContainerType, FileHandle, bool], None, None]:
-    """
-    Open a file with optional compression as a context manager.
-
-    Args:
-        filename (Union[str, Path]): File to open for reading or writing.
-        mode (str): File access mode. For 'tar' and 'zip' compression, append mode ('a')
-            is not supported.
-        compression (Optional[str], optional): File compression method. Options: 'bz2',
-            'gzip', 'tar', 'xz', 'zip', 'zstd', None (no compression), or 'infer'. Use
-            'infer' for automatic detection based on file extension. For tar archives,
-            use 'infer' with appropriate file extensions ('.tar.bz2', '.tar.gz', '.tgz',
-            '.tar.xz') or use 'tar' with `mode` ending in ':bz2', ':gz', or ':xz'.
-            Defaults to 'infer'.
-        level (Optional[int], optional): Compression level. Only used if `compression`
-            is not None. Valid values depend on the compression method, typically
-            ranging from 0 (no compression) to 9 (highest compression). If None, the
-            default level for each compression method is used. Defaults to None.
-
-    Yields:
-        A tuple containing:
-            - ContainerType: The container handle (e.g., TarFile, ZipFile) if
-              applicable, else None.
-            - IO: The file handle for reading or writing.
-            - bool: A flag indicating whether the file content is binary (True) or text
-              (False).
-
-    Raises:
-        IsADirectoryError: If `filename` is a directory.
-        FileNotFoundError: If `mode` is 'r' and the file does not exist.
-        ValueError: If `compression` is not supported or if 'tar' or 'zip' compression
-            is used with append mode.
-        NotImplementedError: If `compression` is not implemented.
-        tarfile.ReadError: If `mode` is 'r' and file is not a valid tarfile.
-        ValueError: If `mode` is 'r' and the tar or zip archive does not contain exactly
-            1 file.
-        zipfile.BadZipFile: If `mode` is 'r' and file is not a valid zipfile.
-        ModuleNotFoundError: If `compression` is 'zstd' and the zstandard module is not
-            installed.
-
-    Note:
-        This function returns a context manager and is best used with a 'with'
-        statement. The ContainerType in the returned tuple is defined as:
-        ContainerType = tarfile.TarFile | zipfile.ZipFile | None
-    """
-    # Check: `filename` cannot be a directory
-    filepath = Path(filename)
-    if filepath.is_dir():
-        raise IsADirectoryError("Must be a file, not a directory: '%s'" % filename)
-
-    # Check if file exists when opening in read mode
-    if mode.startswith("r") and not filepath.is_file():
-        raise FileNotFoundError("No such file: '%s'" % filename)
-
-    # Check compression
-    valid_compression_types = (None, "infer") + SUPPORTED_COMPRESSION_TYPES
-    if compression not in valid_compression_types:
-        raise ValueError(
-            "Unsupported compression: %s\nValid compression types are %s"
-            % (compression, valid_compression_types)
-        )
-
-    # Infer compression based on filename extension
-    if compression == "infer":
-        filepath_str = filepath.name.lower()
-
-        if filepath_str.endswith(".tar"):
-            compression = "tar"
-            level = None
-        elif filepath_str.endswith(".tar.bz2"):
-            compression = "tar"
-            if mode in ("r", "w", "x"):
-                mode += ":bz2"
-        elif filepath_str.endswith(".tar.gz") or filepath_str.endswith(".tgz"):
-            compression = "tar"
-            if mode in ("r", "w", "x"):
-                mode += ":gz"
-        elif filepath_str.endswith(".tar.xz"):
-            compression = "tar"
-            if mode in ("r", "w", "x"):
-                mode += ":xz"
-        elif filepath_str.endswith(".bz2"):
-            compression = "bz2"
-        elif filepath_str.endswith(".gz"):
-            compression = "gzip"
-        elif filepath_str.endswith(".xz"):
-            compression = "xz"
-        elif filepath_str.endswith(".zip"):
-            compression = "zip"
-        elif filepath_str.endswith(".zst"):
-            compression = "zstd"
-        else:
-            # Compression cannot be inferred, assume no compression
-            compression = None
-    elif (compression == "tar") & (len(mode) == 1):
+    *,
+    encoding: str = "utf-8",
+    create_parents: bool = False,
+    records: bool = False,
+    allowed: tuple[str, ...] = ("r", "w", "x", "a"),
+) -> Generator[io.TextIOWrapper]:
+    """Open one logical text stream, independently of its on-disk format."""
+    path = Path(filename)
+    if path.is_dir():
+        raise IsADirectoryError(path)
+    action = mode.partition(":")[0]
+    if action not in allowed:
+        raise ValueError(f"Invalid mode {mode!r}, expected one of {allowed}")
+    fmt = resolve_format(path, compression, mode)
+    reading = action == "r"
+    if action == "a" and fmt and (fmt.startswith("tar") or fmt == "zip"):
+        raise ValueError("Cannot append to TAR or ZIP archives")
+    if reading:
         level = None
-
-    if mode.startswith("r"):
-        # Reading mode does not require a compression level
-        level = None
-
-    kwargs: dict[str, Any] = {"mode": mode}
-    if compression is None:
-        with open(filename, **kwargs) as file_handle:
-            yield None, file_handle, False
-    elif compression == "tar":
-        if level:
-            if mode.endswith(":xz"):
-                kwargs["preset"] = level
-            else:
-                kwargs["compresslevel"] = level
-
-        container_handle = tarfile.open(filename, **kwargs)
-        try:
-            if mode.startswith("r"):
-                if not tarfile.is_tarfile(filename):
-                    raise tarfile.ReadError(filename)
-
-                file_list = container_handle.getnames()
-                if len(file_list) != 1:
-                    raise ValueError("tar archive must contain exactly 1 file")
-                file_handle = container_handle.extractfile(file_list[0])
-                if file_handle is None:
-                    raise ValueError("tar member must be a file")
-            elif mode.startswith(("w", "x")):
-                file_handle = tarfile.TarInfo(name="data")
-            elif mode.startswith("a"):
-                raise ValueError("tar does not support append mode")
-
-            yield container_handle, file_handle, True
-        finally:
-            container_handle.close()
-    elif compression == "bz2":
-        if level:
-            kwargs["compresslevel"] = level
-
-        with bz2.BZ2File(filename, **kwargs) as file_handle:
-            yield None, file_handle, True
-    elif compression == "gzip":
-        if level:
-            kwargs["compresslevel"] = level
-
-        with gzip.GzipFile(filename, **kwargs) as file_handle:
-            yield None, file_handle, True
-    elif compression == "xz":
-        kwargs["format"] = lzma.FORMAT_XZ
-        if level:
-            kwargs["preset"] = level
-
-        with lzma.LZMAFile(filename, **kwargs) as file_handle:
-            yield None, file_handle, True
-    elif compression == "zip":
-        if level:
-            kwargs["compresslevel"] = level
-
-        container_handle = zipfile.ZipFile(filename, **kwargs)
-        try:
-            if mode == "r":
-                if not zipfile.is_zipfile(filename):
-                    raise zipfile.BadZipFile(filename)
-
-                file_list = container_handle.namelist()
-                if len(file_list) != 1:
-                    raise ValueError("zip archive must contain exactly 1 file")
-
-                file_in_container = file_list[0]
-            elif mode in ("w", "x"):
-                file_in_container = "data"
-                # files in zip archive must be opened in write mode
-                mode = "w"
-            else:
-                raise ValueError("zip does not support append mode")
-
-            with container_handle.open(file_in_container, mode=mode) as file_handle:
-                yield container_handle, file_handle, True
-        finally:
-            container_handle.close()
-    elif compression == "zstd":
-        if not _HAVE_ZSTD:
-            raise ModuleNotFoundError(
-                "No module named 'zstandard'. Install with $ pip install zstandard"
-            )
-        if level:
-            kwargs["cctx"] = zstandard.ZstdCompressor(level=level)
-
-        with zstandard.open(filename, **kwargs) as file_handle:
-            yield None, file_handle, False
-    else:
-        raise NotImplementedError(compression)
+    if level is not None:
+        if type(level) is not int:
+            raise TypeError("compression_level must be an integer")
+        if fmt not in (None, "tar", "zstd"):
+            low = 1 if fmt.endswith("bz2") else 0
+            if not low <= level <= 9:
+                raise ValueError(f"Expected compression_level between {low} and 9")
+    codecs.lookup(encoding)
+    if create_parents and not reading:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    separate = records and action == "a" and _needs_separator(path, fmt, encoding)
+    mark = b""
+    if not reading:
+        mark, encoding = _write_encoding(path, fmt, encoding, action == "a")
+    with (
+        _destination(path, action) as raw,
+        binary_stream(raw, fmt, reading, level) as binary,
+    ):
+        if mark:
+            binary.write(mark)
+        with _text(binary, encoding, reading) as stream:
+            if separate:
+                stream.write("\n")
+            yield stream

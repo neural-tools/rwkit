@@ -6,6 +6,7 @@ import bz2
 import gzip
 import itertools
 import lzma
+import sys
 import tarfile
 import unittest
 import zipfile
@@ -13,7 +14,9 @@ from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import zstandard
+if sys.version_info >= (3, 14):
+    from compression import zstd
+
 
 from rwkit.common import open_file
 
@@ -37,7 +40,7 @@ class TestCommon(unittest.TestCase):
             "tar.xz",
             "xz",
             "zip",
-            "zstd",
+            *(("zstd",) if sys.version_info >= (3, 14) else ()),
             "?",
         )
         infer_list = [True, False]
@@ -54,7 +57,12 @@ class TestCommon(unittest.TestCase):
             infer_list,
             level_list,
         ):
-            with TemporaryDirectory() as tmpdir:
+            with (
+                self.subTest(
+                    compression=compression, infer=infer, suffix=add_file_extension
+                ),
+                TemporaryDirectory() as tmpdir,
+            ):
                 # Opening a directory raises IsADirectoryError
                 with (
                     self.assertRaises(IsADirectoryError),
@@ -161,12 +169,8 @@ class TestCommon(unittest.TestCase):
                     elif compression == "zstd":
                         if add_file_extension:
                             filepath = filepath.with_suffix(".zst")
-                        kwargs = (
-                            {"cctx": zstandard.ZstdCompressor(level=level)}
-                            if level
-                            else {}
-                        )
-                        with zstandard.open(filepath, mode="w", **kwargs) as handle:
+                        kwargs = {"level": level} if level else {}
+                        with zstd.open(filepath, mode="wt", **kwargs) as handle:
                             handle.write(content)
                     else:
                         raise NotImplementedError(compression)

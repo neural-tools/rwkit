@@ -22,17 +22,19 @@ jobs:
             - run: uvx ruff@0.17.8 check .
             - run: uvx ruff@0.17.8 format --check .
             - run: uvx ty@1.5.0 check src
+            - run: uvx ty@1.5.0 check src --python-version 3.14
     test:
         runs-on: ubuntu-latest
         strategy:
             matrix:
+                extras: ["", "--extra yaml"]
                 python: ["3.12", "3.13", "3.14", "3.15"]
         steps:
             - uses: actions/checkout@v4
             - uses: astral-sh/setup-uv@v7
               with:
                   python-version: ${{ matrix.python }}
-            - run: uv run --locked --all-extras python -m unittest discover
+            - run: uv run --locked ${{ matrix.extras }} python -m unittest discover
     deploy:
         needs: [quality, test]
         runs-on: ubuntu-latest

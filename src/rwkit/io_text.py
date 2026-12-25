@@ -1,240 +1,156 @@
-"""
-Text file I/O
-"""
+"""Read and write text and newline-delimited records."""
 
-import tarfile
-from collections.abc import Generator, Iterator
+from __future__ import annotations
+
+from collections.abc import Generator, Iterable, Iterator
+from itertools import chain
 from pathlib import Path
-from typing import Any
+from typing import overload
 
-from .common import open_file, write_content
+from .common import collect, open_file, option
 
 
 def read_text(
     filename: str | Path,
-    mode: str = "r",
+    *,
+    encoding: str = "utf-8",
     compression: str | None = "infer",
+    mode: str = "r",
 ) -> str:
-    """
-    Read text file and return content as a single string.
+    """Read the entire file with universal newline handling."""
+    with open_file(filename, mode, compression, encoding=encoding, allowed=("r",)) as f:
+        return f.read()
 
-    Args:
-        filename (Union[str, Path]): File to read.
-        mode (str, optional): File access mode. Must start with 'r'. Defaults to 'r'.
-        compression (Optional[str], optional): File compression method. Options: 'bz2',
-            'gzip', 'tar', 'xz', 'zip', 'zstd', None (no compression), or 'infer'. Use
-            'infer' for automatic detection based on file extension. For tar archives,
-            use 'infer' with appropriate file extensions ('.tar.bz2', '.tar.gz', '.tgz',
-            '.tar.xz') or use 'tar' with `mode` set to 'r:bz2', 'r:gz', or 'r:xz'.
-            Defaults to 'infer'.
 
-    Raises:
-        ValueError: If `mode` does not start with 'r'.
+def iter_lines(
+    filename: str | Path,
+    *,
+    encoding: str = "utf-8",
+    compression: str | None = "infer",
+    mode: str = "r",
+) -> Generator[str, None, None]:
+    """Yield one line at a time, removing only its terminating newline."""
+    with open_file(filename, mode, compression, encoding=encoding, allowed=("r",)) as f:
+        for line in f:
+            yield line.removesuffix("\n")
 
-    Returns:
-        str: Content of file.
-    """
-    # Check mode
-    if not mode.startswith("r"):
-        raise ValueError("Unrecognized mode: %s\nValid modes start with: 'r'" % mode)
 
-    with open_file(filename, mode, compression) as (_, file_handle, is_binary):
-        assert not isinstance(file_handle, tarfile.TarInfo)
-        content = file_handle.read()
+@overload
+def read_lines(
+    filename: str | Path,
+    *,
+    chunk_size: None = None,
+    chunksize: None = None,
+    encoding: str = "utf-8",
+    compression: str | None = "infer",
+    mode: str = "r",
+) -> list[str]: ...
 
-        if is_binary:
-            return content.decode()
 
-        return content
+@overload
+def read_lines(
+    filename: str | Path,
+    *,
+    chunk_size: int,
+    chunksize: None = None,
+    encoding: str = "utf-8",
+    compression: str | None = "infer",
+    mode: str = "r",
+) -> Iterator[list[str]]: ...
+
+
+@overload
+def read_lines(
+    filename: str | Path,
+    *,
+    chunk_size: None = None,
+    chunksize: int,
+    encoding: str = "utf-8",
+    compression: str | None = "infer",
+    mode: str = "r",
+) -> Iterator[list[str]]: ...
+
+
+def read_lines(
+    filename: str | Path,
+    *,
+    encoding: str = "utf-8",
+    compression: str | None = "infer",
+    chunk_size: int | None = None,
+    chunksize: int | None = None,
+    mode: str = "r",
+) -> list[str] | Iterator[list[str]]:
+    """Return all lines or lazily yield batches of up to chunk_size lines."""
+    lines = iter_lines(filename, encoding=encoding, compression=compression, mode=mode)
+    return collect(lines, chunk_size, chunksize)
 
 
 def write_text(
     filename: str | Path,
     text: str,
+    *,
     mode: str = "w",
+    encoding: str = "utf-8",
     compression: str | None = "infer",
+    compression_level: int | None = None,
+    create_parents: bool = False,
     level: int | None = None,
 ) -> None:
-    """
-    Write text to a file.
-
-    Args:
-        filename (Union[str, Path]): File to write to.
-        text (str): String to write.
-        mode (str, optional): File access mode. Must start with 'w', 'x', or 'a'.
-            Defaults to 'w'.
-        compression (Optional[str], optional): File compression method. Options: 'bz2',
-            'gzip', 'tar', 'xz', 'zip', 'zstd', None (no compression), or 'infer'. Use
-            'infer' for automatic detection based on file extension. For tar archives,
-            use 'infer' with appropriate file extensions ('.tar.bz2', '.tar.gz', '.tgz',
-            '.tar.xz') or use 'tar' with `mode` ending in ':bz2', ':gz', or ':xz'.
-            Defaults to 'infer'.
-        level (Optional[int], optional): Compression level. Only used if `compression`
-            is not None. Valid values depend on the compression method, typically
-            ranging from 0 (no compression) to 9 (highest compression). If None, the
-            default level for each compression method is used. Defaults to None.
-
-    Raises:
-        TypeError: If `text` is not a string.
-        ValueError: If `mode` does not start with 'w', 'x', or 'a'.
-    """
-    # Checks
+    """Write text verbatim, without adding a newline."""
     if not isinstance(text, str):
-        raise TypeError("text must be a string. Use write_lines() for list of strings.")
-
-    valid_modes = ("w", "x", "a")
-    if not mode.startswith(valid_modes):
-        raise ValueError(
-            f"Unrecognized mode: {mode}\nValid modes start with: {valid_modes}"
-        )
-
-    with open_file(filename, mode, compression, level) as (
-        container_handle,
-        file_handle,
-        is_binary,
-    ):
-        write_content(container_handle, file_handle, is_binary, text)
-
-
-def _read_lines_generator(
-    filename: str | Path,
-    mode: str = "r",
-    compression: str | None = "infer",
-    chunksize: int = 1,
-) -> Generator[list[str], Any, None]:
-    """
-    Generator function for reading a text file line-by-line in chunks.
-
-    Args:
-        filename (Union[str, Path]): File to read.
-        mode (str, optional): File access mode. Must start with 'r'. Defaults to 'r'.
-        compression (Optional[str], optional): File compression method. Options: 'bz2',
-            'gzip', 'tar', 'xz', 'zip', 'zstd', None (no compression), or 'infer'. Use
-            'infer' for automatic detection based on file extension. For tar archives,
-            use 'infer' with appropriate file extensions ('.tar.bz2', '.tar.gz', '.tgz',
-            '.tar.xz') or use 'tar' with `mode` set to 'r:bz2', 'r:gz', or 'r:xz'.
-            Defaults to 'infer'.
-        chunksize (int, optional): The number of lines to read at once. Defaults to 1.
-
-    Raises:
-        ValueError: If `mode` does not start with 'r'.
-        ValueError: If `chunksize` is not 1 or greater.
-
-    Yields:
-        Generator[List[str], Any, None]: A list of lines from the file.
-    """
-    # Checks
-    if not mode.startswith("r"):
-        raise ValueError("Unrecognized mode: %s\nValid modes start with: 'r'" % mode)
-
-    if not (chunksize >= 1):
-        raise ValueError("chunksize must be 1 or greater")
-
-    with open_file(filename, mode, compression) as (_, file_handle, is_binary):
-        assert not isinstance(file_handle, tarfile.TarInfo)
-        chunk: list[str] = []
-        counter = 0
-        for line in file_handle:
-            if is_binary:
-                line = line.decode()
-
-            chunk.append(line.rstrip("\n"))
-            counter += 1
-
-            # Once `chunksize` is reached, yield `chunk`
-            if counter == chunksize:
-                yield chunk
-
-                # Empty list, reset counter
-                chunk = []
-                counter = 0
-
-        # If `chunk` contains items after all lines have been read, yield it
-        if counter > 0:
-            yield chunk
-
-
-def read_lines(
-    filename: str | Path,
-    mode: str = "r",
-    compression: str | None = "infer",
-    chunksize: int | None = None,
-) -> list[str] | Iterator[list[str]]:
-    """
-    Read text file and return lines as list of strings.
-
-    Args:
-        filename (Union[str, Path]): File to read.
-        mode (str, optional): File access mode. Must start with 'r'. Defaults to 'r'.
-        compression (Optional[str], optional): File compression method. Options: 'bz2',
-            'gzip', 'tar', 'xz', 'zip', 'zstd', None (no compression), or 'infer'. Use
-            'infer' for automatic detection based on file extension. For tar archives,
-            use 'infer' with appropriate file extensions ('.tar.bz2', '.tar.gz', '.tgz',
-            '.tar.xz') or use 'tar' with `mode` set to 'r:bz2', 'r:gz', or 'r:xz'.
-            Defaults to 'infer'.
-        chunksize (Optional[int], optional): If None, reads all lines at once. If
-            integer, reads the file in chunks of `chunksize` lines. Defaults to None.
-
-    Returns:
-        Union[List[str], Iterator[List[str]]]: If `chunksize` is None, returns a list of
-            strings. If `chunksize` is an integer, returns an iterator that yields lists
-            of strings in chunks of `chunksize`.
-    """
-    if chunksize is None:
-        return read_text(filename, mode, compression).rstrip("\n").split("\n")
-
-    return _read_lines_generator(filename, mode, compression, chunksize)
+        raise TypeError("text must be a string. Use write_lines() for multiple lines.")
+    with open_file(
+        filename,
+        mode,
+        compression,
+        option(compression_level, level, "compression_level and level"),
+        encoding=encoding,
+        create_parents=create_parents,
+        allowed=("w", "x", "a"),
+    ) as f:
+        f.write(text)
 
 
 def write_lines(
     filename: str | Path,
-    lines: str | list[str],
+    lines: str | Iterable[str],
+    *,
     mode: str = "w",
+    encoding: str = "utf-8",
     compression: str | None = "infer",
+    compression_level: int | None = None,
+    create_parents: bool = False,
     level: int | None = None,
 ) -> None:
-    """
-    Write string or list of strings to a file with trailing newlines.
-
-    Args:
-        filename (Union[str, Path]): File to write to.
-        lines (Union[str, List[str]]): String or list of strings to write.
-        mode (str, optional): File access mode. Must start with 'w', 'x', or 'a'.
-            Defaults to 'w'.
-        compression (Optional[str], optional): File compression method. Options: 'bz2',
-            'gzip', 'tar', 'xz', 'zip', 'zstd', None (no compression), or 'infer'. Use
-            'infer' for automatic detection based on file extension. For tar archives,
-            use 'infer' with appropriate file extensions ('.tar.bz2', '.tar.gz', '.tgz',
-            '.tar.xz') or use 'tar' with `mode` ending in ':bz2', ':gz', or ':xz'.
-            Defaults to 'infer'.
-        level (Optional[int], optional): Compression level. Only used if `compression`
-            is not None. Valid values depend on the compression method, typically
-            ranging from 0 (no compression) to 9 (highest compression). If None, the
-            default level for each compression method is used. Defaults to None.
-
-    Raises:
-        TypeError: If `lines` is not a string or list of strings.
-        TypeError: If `lines` is a list with non-string elements.
-
-    Note:
-        A newline character is added after each line and at the end of the file.
-    """
-    # Checks
+    """Stream strings to the destination, adding a newline after each."""
     if isinstance(lines, str):
-        lines = [lines]
-    elif isinstance(lines, list):
-        non_string_elements = set(
-            [type(t).__name__ for t in lines if not isinstance(t, str)]
-        )
-        if non_string_elements:
-            raise TypeError(
-                "lines must be a string or list of strings, got list with %s"
-                % ", ".join(non_string_elements)
-            )
-    else:
-        raise TypeError(
-            "lines must be a string or list of strings, got %s" % type(lines).__name__
-        )
-
-    content = "\n".join(lines) + "\n"
-    write_text(filename, content, mode, compression, level)
+        lines = (lines,)
+    have_records = True
+    if mode == "a":
+        # Do not insert a separator for an empty iterable, or before a
+        # generator has successfully produced its first record.
+        iterator = iter(lines)
+        try:
+            first = next(iterator)
+        except StopIteration:
+            have_records = False
+            lines = ()
+        else:
+            if not isinstance(first, str):
+                raise TypeError("Each line must be a string")
+            lines = chain((first,), iterator)
+    with open_file(
+        filename,
+        mode,
+        compression,
+        option(compression_level, level, "compression_level and level"),
+        encoding=encoding,
+        create_parents=create_parents,
+        records=have_records,
+        allowed=("w", "x", "a"),
+    ) as f:
+        for line in lines:
+            if not isinstance(line, str):
+                raise TypeError("Each line must be a string")
+            f.write(line)
+            f.write("\n")

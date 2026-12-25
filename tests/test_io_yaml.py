@@ -6,6 +6,7 @@ import bz2
 import gzip
 import itertools
 import lzma
+import sys
 import tarfile
 import unittest
 import zipfile
@@ -13,12 +14,19 @@ from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import yaml
-import zstandard
+try:
+    import yaml
+except ModuleNotFoundError:
+    yaml = None
+
+if sys.version_info >= (3, 14):
+    from compression import zstd
+
 
 from rwkit.io_yaml import read_yaml, write_yaml
 
 
+@unittest.skipIf(yaml is None, "requires the yaml extra")
 class TestYaml(unittest.TestCase):
     """TestYaml"""
 
@@ -42,13 +50,18 @@ class TestYaml(unittest.TestCase):
             "tar.xz",
             "xz",
             "zip",
-            "zstd",
+            *(("zstd",) if sys.version_info >= (3, 14) else ()),
         )
 
         for add_file_extension, compression, infer in itertools.product(
             add_file_extension_list, compression_list, infer_list
         ):
-            with TemporaryDirectory() as tmpdir:
+            with (
+                self.subTest(
+                    compression=compression, infer=infer, suffix=add_file_extension
+                ),
+                TemporaryDirectory() as tmpdir,
+            ):
                 filepath = Path(tmpdir) / "file"
 
                 # Write to file
@@ -98,7 +111,7 @@ class TestYaml(unittest.TestCase):
                 elif compression == "zstd":
                     if add_file_extension:
                         filepath = filepath.with_suffix(".zst")
-                    with zstandard.open(filepath, mode="w") as handle:
+                    with zstd.open(filepath, mode="wt") as handle:
                         handle.write(data_expected_serialized)
                 else:
                     raise NotImplementedError(compression)
@@ -168,7 +181,7 @@ class TestYaml(unittest.TestCase):
             "tar.xz",
             "xz",
             "zip",
-            "zstd",
+            *(("zstd",) if sys.version_info >= (3, 14) else ()),
             "?",
         )
         infer_list = [True, False]
@@ -176,7 +189,12 @@ class TestYaml(unittest.TestCase):
         for add_file_extension, compression, infer in itertools.product(
             add_file_extension_list, compression_list, infer_list
         ):
-            with TemporaryDirectory() as tmpdir:
+            with (
+                self.subTest(
+                    compression=compression, infer=infer, suffix=add_file_extension
+                ),
+                TemporaryDirectory() as tmpdir,
+            ):
                 filepath = Path(tmpdir) / "file"
 
                 if add_file_extension:
@@ -282,7 +300,7 @@ class TestYaml(unittest.TestCase):
                         ) as file_handle:
                             content = file_handle.read().decode()
                 elif compression == "zstd":
-                    with zstandard.open(filepath, mode="r") as handle:
+                    with zstd.open(filepath, mode="rt") as handle:
                         content = handle.read()
                 else:
                     raise NotImplementedError(compression)
@@ -317,7 +335,7 @@ class TestYaml(unittest.TestCase):
             "tar.xz",
             "xz",
             "zip",
-            "zstd",
+            *(("zstd",) if sys.version_info >= (3, 14) else ()),
             "?",
         )
         infer_list = [True, False]
@@ -325,7 +343,12 @@ class TestYaml(unittest.TestCase):
         for add_file_extension, compression, infer in itertools.product(
             add_file_extension_list, compression_list, infer_list
         ):
-            with TemporaryDirectory() as tmpdir:
+            with (
+                self.subTest(
+                    compression=compression, infer=infer, suffix=add_file_extension
+                ),
+                TemporaryDirectory() as tmpdir,
+            ):
                 filepath = Path(tmpdir) / "file"
 
                 if add_file_extension:
